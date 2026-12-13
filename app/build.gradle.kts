@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
+}
+
+// Release signing from a git-ignored keystore.properties or env vars; unsigned otherwise.
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun signingValue(propKey: String, envKey: String): String? =
+    (keystoreProps.getProperty(propKey) ?: System.getenv(envKey))?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("storeFile", "RELEASE_STORE_FILE")
+val releaseStorePassword = signingValue("storePassword", "RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "RELEASE_KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null && releaseStorePassword != null &&
+    releaseKeyAlias != null && releaseKeyPassword != null
+
+android {
+    namespace = "com.xblackbytesx.upslop"
+    // Android 17 QPR2 (API 37.2): Compose 1.13 needs 37.1 or newer.
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
+    // The build tools the Docker image and CI install; without this AGP asks
+    // for its own default and Docker downloads it on every run.
+    buildToolsVersion = "37.0.0"
+
+    defaultConfig {
+        applicationId = "com.xblackbytesx.upslop"
+        // The newest Android only (decision 8).
+        minSdk = 37
+        targetSdk = 37
+        // CI passes both from the tag; the defaults follow the same scheme
+        // (major * 1000000 + minor * 1000 + patch) so local builds match the next release.
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1000
+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val ks = rootProject.file("keystore/debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_21
+        targetCompatibility = JavaVersion.VERSION_21
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    testOptions {
+        // Robolectric renders real Compose UI for the screenshot tests.
+        unitTests.isIncludeAndroidResources = true
+        // Plain JVM tests touch OkHttp, which asks android.util.Log about logging.
+        unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            // Robolectric, Compose and real bitmaps outgrow the default 512 MB; a
+            // native call that hits a pending OutOfMemoryError aborts the JVM.
+            it.maxHeapSize = "2g"
+            // Roborazzi without its Gradle plugin only writes in record mode.
+            it.systemProperty("roborazzi.test.record", "true")
+            it.systemProperty(
+                "upslop.screenshots",
+                (project.findProperty("upslopScreenshots") as String?)
+                    ?: layout.buildDirectory.dir("screenshots").get().asFile.absolutePath,
+            )
+        }
+    }
+
+    // No Google-encrypted dependency report in the APK: it means nothing to
+    // users, and F-Droid and IzzyOnDroid reject it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
+}
+
+dependencies {
+    implementation(project(":reddit"))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.profileinstaller)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.gfm.strikethrough)
+    implementation(libs.commonmark.gfm.tables)
+
+    // Media (decisions 12-14)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+    implementation(libs.coil.gif)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.exoplayer.dash)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.media3.database)
+    implementation(libs.media3.ui.compose)
+
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+    implementation(libs.androidx.navigation3.runtime)
+    implementation(libs.androidx.navigation3.ui)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver3)
+}

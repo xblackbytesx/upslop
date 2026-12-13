@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
+package com.xblackbytesx.upslop.ui.feed
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.data.Autoplay
+import com.xblackbytesx.upslop.reddit.Feed
+import com.xblackbytesx.upslop.reddit.Media
+import com.xblackbytesx.upslop.reddit.Post
+import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.ui.LocalNav
+import com.xblackbytesx.upslop.ui.SettingsKey
+import com.xblackbytesx.upslop.ui.post.PostCard
+import com.xblackbytesx.upslop.ui.post.rememberPostActions
+import com.xblackbytesx.upslop.ui.post.veiled
+import com.xblackbytesx.upslop.ui.post.videoKey
+import com.xblackbytesx.upslop.ui.theme.Up
+import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+/**
+ * A feed of cards. [feed] null is home: your subscriptions, merged
+ * (decision 4), with the feed sheet behind the title.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedScreen(graph: AppGraph, feed: Feed?) {
+    val isHome = feed == null
+    val shown = feed ?: Feed.Following
+    val vm: FeedViewModel = viewModel(key = "feed-$shown") { FeedViewModel(graph, shown) }
+    val state by vm.state.collectAsStateWithLifecycle()
+    val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val nav = LocalNav.current
+    val actions = rememberPostActions(graph)
+    val haptics = rememberHaptics()
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
+    val bar = TopAppBarDefaults.enterAlwaysScrollBehavior()
+
+    LaunchedEffect(Unit) { graph.interactions.errors.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(state.error, state.posts.isEmpty()) {
+        val e = state.error
+        if (e != null && state.posts.isNotEmpty()) snackbar.showSnackbar(e)
+    }
+
+    // Load the next page while five cards are still left.
+    LaunchedEffect(list) {
+        snapshotFlow {
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 6
+        }.distinctUntilChanged().collect { near -> if (near) vm.loadMore() }
+    }
+
+    AutoplayEffect(graph, list, state.posts, owner = "feed-$shown", autoplay = settings.autoplay, startMuted = settings.startMuted) { veiled(it, settings) }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize().nestedScroll(bar.nestedScrollConnection),
+        containerColor = Up.palette.background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                scrollBehavior = bar,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Up.palette.background,
+                    scrolledContainerColor = Up.palette.background,
+                ),
+                navigationIcon = {
+                    if (!isHome) {
+                        IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
+                    }
+                },
+                title = {
+                    FeedTitle(
+                        title = titleOf(shown),
+                        subtitle = sortLabel(state.sort, state.time),
+                        onClick = if (isHome) {
+                            {
+                                haptics.tick()
+                                sheet = "feeds"
+                            }
+                        } else null,
+                    )
+                },
+                actions = {
+                    IconButton(onClick = {
+                        haptics.tick()
+                        sheet = "sort"
+                    }) { Icon(Icons.AutoMirrored.Rounded.Sort, "Sort") }
+                    if (isHome) IconButton(onClick = { nav.go(SettingsKey) }) { Icon(Icons.Rounded.Settings, "Settings") }
+                },
+            )
+        },
+    ) { padding ->
+        PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = {
+                haptics.threshold()
+                vm.refresh()
+            },
+            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()),
+        ) {
+            AnimatedContent(
+                targetState = when {
+                    state.posts.isNotEmpty() -> "list"
+                    state.loading -> "loading"
+                    state.followsNothing -> "nothing"
+                    state.error != null -> "error"
+                    else -> "empty"
+                },
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
+                label = "feedState",
+            ) { what ->
+                when (what) {
+                    "list" -> LazyColumn(
+                        state = list,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
+                    ) {
+                        items(state.posts, key = { it.name }, contentType = { kindOf(it) }) { post ->
+                            PostCard(post, settings, actions, showSub = shown !is Feed.Sub, modifier = Modifier.animateItem())
+                        }
+                        item(key = "footer", contentType = "footer") {
+                            Footer(state.loadingMore, state.end, state.error) { vm.loadMore() }
+                        }
+                    }
+                    "loading" -> Centered { CircularProgressIndicator(color = Up.palette.brand) }
+                    "nothing" -> Centered {
+                        Message(
+                            "You don't follow anything yet",
+                            "Follow subreddits on Reddit and they show up here. UpSlop never fills this feed with suggestions.",
+                        )
+                    }
+                    "error" -> Centered {
+                        Message("Couldn't load this feed", state.error.orEmpty())
+                        TextButton(onClick = { vm.refresh() }) { Text("Try again") }
+                    }
+                    else -> Centered { Message("Nothing here", "This feed has no posts for this sort.") }
+                }
+            }
+        }
+    }
+
+    when (sheet) {
+        "sort" -> SortSheet(state.sort, state.time, vm.sorts, onDismiss = { sheet = null }) { s, t ->
+            vm.setSort(s, t)
+            scope.launch { list.scrollToItem(0) }
+        }
+        "feeds" -> FeedsSheet(graph, onDismiss = { sheet = null })
+    }
+}
+
+/**
+ * Plays the video card that is most in view (decision 14): at least 60%
+ * visible, nearest the middle wins. Respects the autoplay setting and,
+ * for "Wi-Fi only", whether the network is metered. Leaving the screen
+ * releases the player, unless the viewer already took it over.
+ */
+@Composable
+private fun AutoplayEffect(
+    graph: AppGraph,
+    list: androidx.compose.foundation.lazy.LazyListState,
+    posts: List<Post>,
+    owner: String,
+    autoplay: Autoplay,
+    startMuted: Boolean,
+    isVeiled: (Post) -> Boolean,
+) {
+    val playback = graph.playback
+    LaunchedEffect(list, posts, autoplay, startMuted) {
+        val allowed = when (autoplay) {
+            Autoplay.ALWAYS -> true
+            Autoplay.WIFI -> !graph.isMetered()
+            Autoplay.NEVER -> false
+        }
+        if (!allowed) {
+            playback.stop(owner)
+            return@LaunchedEffect
+        }
+        snapshotFlow { pickVideo(list.layoutInfo, posts, isVeiled) }
+            .distinctUntilChanged()
+            .collect { post ->
+                val media = post?.media as? Media.Video
+                if (post == null || media == null) {
+                    playback.stop(owner)
+                } else {
+                    playback.claim(owner, videoKey(post), media.video, muted = startMuted)
+                }
+            }
+    }
+    DisposableEffect(owner) { onDispose { playback.release(owner) } }
+}
+
+private fun pickVideo(info: LazyListLayoutInfo, posts: List<Post>, isVeiled: (Post) -> Boolean): Post? {
+    val top = info.viewportStartOffset
+    val bottom = info.viewportEndOffset
+    val middle = (top + bottom) / 2
+    return info.visibleItemsInfo.mapNotNull { item ->
+        val post = posts.getOrNull(item.index) ?: return@mapNotNull null
+        if (post.media !is Media.Video || isVeiled(post)) return@mapNotNull null
+        val start = item.offset
+        val end = item.offset + item.size
+        val visible = (minOf(end, bottom) - maxOf(start, top)).toFloat() / item.size.coerceAtLeast(1)
+        if (visible < 0.6f) null else Triple(post, visible, kotlin.math.abs((start + end) / 2 - middle))
+    }.sortedWith(compareByDescending<Triple<Post, Float, Int>> { it.second }.thenBy { it.third }).firstOrNull()?.first
+}
+
+private fun kindOf(post: Post): String = when (post.media) {
+    Media.None -> "text"
+    is Media.Image -> "image"
+    is Media.Video -> "video"
+    is Media.Gallery -> "gallery"
+    is Media.Link -> "link"
+}
+
+fun titleOf(feed: Feed): String = when (feed) {
+    Feed.Following -> "Your subreddits"
+    is Feed.Sub -> if (feed.name.startsWith("u_")) "u/${feed.name.removePrefix("u_")}" else "r/${feed.name}"
+    is Feed.Multi -> feed.displayName
+}
+
+@Composable
+private fun FeedTitle(title: String, subtitle: String, onClick: (() -> Unit)?) {
+    Row(
+        Modifier.then(if (onClick != null) Modifier.clickable(onClickLabel = "Choose feed", onClick = onClick) else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column {
+            Text(title, style = MaterialTheme.typography.titleLarge, color = Up.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.labelMedium, color = Up.palette.inkFaint)
+        }
+        if (onClick != null) {
+            Spacer(Modifier.width(2.dp))
+            Icon(Icons.Rounded.ExpandMore, null, tint = Up.palette.inkMuted)
+        }
+    }
+}
+
+@Composable
+private fun Footer(loadingMore: Boolean, end: Boolean, error: String?, retry: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+        when {
+            loadingMore -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = Up.palette.brand)
+            error != null -> TextButton(onClick = retry) { Text("Couldn't load more. Try again") }
+            end -> Text("You're all caught up", style = MaterialTheme.typography.labelMedium, color = Up.palette.inkFaint)
+        }
+    }
+}
+
+@Composable
+fun Centered(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) { content() }
+}
+
+@Composable
+fun Message(title: String, body: String) {
+    Text(title, style = MaterialTheme.typography.titleLarge, color = Up.palette.ink, textAlign = TextAlign.Center)
+    Spacer(Modifier.size(8.dp))
+    Text(body, style = MaterialTheme.typography.bodyMedium, color = Up.palette.inkMuted, textAlign = TextAlign.Center)
+}
+
+fun sortLabel(sort: Sort, time: com.xblackbytesx.upslop.reddit.TimeRange): String {
+    val name = sort.name.lowercase().replaceFirstChar { it.uppercase() }
+    return if (sort.timed) "$name · ${timeLabel(time)}" else name
+}
+
+fun timeLabel(t: com.xblackbytesx.upslop.reddit.TimeRange) = when (t) {
+    com.xblackbytesx.upslop.reddit.TimeRange.HOUR -> "Past hour"
+    com.xblackbytesx.upslop.reddit.TimeRange.DAY -> "Today"
+    com.xblackbytesx.upslop.reddit.TimeRange.WEEK -> "This week"
+    com.xblackbytesx.upslop.reddit.TimeRange.MONTH -> "This month"
+    com.xblackbytesx.upslop.reddit.TimeRange.YEAR -> "This year"
+    com.xblackbytesx.upslop.reddit.TimeRange.ALL -> "All time"
+}

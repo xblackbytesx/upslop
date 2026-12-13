@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
+package com.xblackbytesx.upslop.ui.comments
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.reddit.CommentNode
+import com.xblackbytesx.upslop.reddit.CommentSort
+import com.xblackbytesx.upslop.reddit.Post
+import com.xblackbytesx.upslop.reddit.RedditException
+import com.xblackbytesx.upslop.ui.markdown.MarkdownParser
+import com.xblackbytesx.upslop.ui.markdown.MdBlock
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** One line of the comment list: the tree flattened, collapsed branches left out. */
+sealed interface CommentRow {
+    val key: String
+    val depth: Int
+
+    data class Item(val comment: CommentNode.Comment, val blocks: List<MdBlock>, val collapsed: Boolean, val hidden: Int) : CommentRow {
+        override val key get() = comment.name
+        override val depth get() = comment.depth
+    }
+
+    data class More(val more: CommentNode.More, val loading: Boolean) : CommentRow {
+        override val key get() = "more-" + more.name + more.children.firstOrNull().orEmpty()
+        override val depth get() = more.depth
+    }
+}
+
+data class PostState(
+    val post: Post? = null,
+    val postBlocks: List<MdBlock> = emptyList(),
+    val rows: List<CommentRow> = emptyList(),
+    val sort: CommentSort = CommentSort.CONFIDENCE,
+    val loading: Boolean = true,
+    val error: String? = null,
+)
+
+/**
+ * A post and its comments (decision 19). Markdown is parsed here, off the
+ * main thread and once per comment, so every row has its final height on
+ * first layout and the list never jumps while you scroll.
+ */
+class PostViewModel(private val graph: AppGraph, private val postId: String) : ViewModel() {
+    private val cached: Post? = graph.posts.get("t3_$postId")
+    private val _state = MutableStateFlow(PostState(post = cached, sort = graph.settings.current.commentSort))
+    val state: StateFlow<PostState> = _state.asStateFlow()
+
+    private var tree: List<CommentNode> = emptyList()
+    private val collapsed = HashSet<String>()
+    private val loadingMore = HashSet<String>()
+    private val parsed = ConcurrentHashMap<String, List<MdBlock>>()
+    private var job: Job? = null
+
+    init {
+        cached?.let { p -> viewModelScope.launch { _state.update { it.copy(postBlocks = parse(p)) } } }
+        load()
+    }
+
+    fun setSort(sort: CommentSort) {
+        if (sort == _state.value.sort) return
+        _state.update { it.copy(sort = sort) }
+        load()
+    }
+
+    fun refresh() = load()
+
+    private fun load() {
+        job?.cancel()
+        _state.update { it.copy(loading = true, error = null) }
+        job = viewModelScope.launch {
+            try {
+                val (post, comments) = graph.api.comments(postId, _state.value.sort)
+                tree = comments
+                post?.let { graph.posts.put(it) }
+                graph.interactions.forget(listOfNotNull(post?.name) + names(comments))
+                val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
+                val rows = flatten()
+                _state.update { it.copy(post = post ?: it.post, postBlocks = blocks, rows = rows, loading = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(loading = false, error = (e as? RedditException)?.message ?: "Couldn't load the comments.") }
+            }
+        }
+    }
+
+    /** Collapses or expands a comment and everything under it. */
+    fun toggle(name: String) {
+        if (!collapsed.add(name)) collapsed.remove(name)
+        viewModelScope.launch { _state.update { it.copy(rows = flatten()) } }
+    }
+
+    fun loadMore(more: CommentNode.More) {
+        val post = _state.value.post ?: return
+        if (!loadingMore.add(more.name)) return
+        viewModelScope.launch {
+            _state.update { it.copy(rows = flatten()) }
+            try {
+                val replacement = if (more.children.isEmpty()) {
+                    // "Continue this thread": the parent's subtree, fetched as its own focus.
+                    val parentId = more.parentName.removePrefix("t1_")
+                    graph.api.comments(postId, _state.value.sort, focus = parentId).second
+                        .flatMap { (it as? CommentNode.Comment)?.replies.orEmpty() }
+                        .map { shift(it, more.depth - it.depth) }
+                } else {
+                    graph.api.moreChildren(post.name, more, _state.value.sort, post.author)
+                }
+                tree = replace(tree, more.name, replacement)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(error = (e as? RedditException)?.message ?: "Couldn't load more comments.") }
+            } finally {
+                loadingMore.remove(more.name)
+                _state.update { it.copy(rows = flatten()) }
+            }
+        }
+    }
+
+    private suspend fun flatten(): List<CommentRow> {
+        // Copies taken on the main thread; the walk runs on a worker.
+        val tree = tree
+        val collapsed = HashSet(collapsed)
+        val loadingMore = HashSet(loadingMore)
+        return withContext(Dispatchers.Default) { flatten(tree, collapsed, loadingMore) }
+    }
+
+    private fun flatten(tree: List<CommentNode>, collapsed: Set<String>, loadingMore: Set<String>): List<CommentRow> {
+        val out = ArrayList<CommentRow>()
+        fun walk(nodes: List<CommentNode>) {
+            for (n in nodes) when (n) {
+                is CommentNode.Comment -> {
+                    val isCollapsed = n.name in collapsed
+                    val blocks = parsed.getOrPut(n.name) { MarkdownParser.parse(n.body, n.media) }
+                    out += CommentRow.Item(n, blocks, isCollapsed, if (isCollapsed) count(n.replies) else 0)
+                    if (!isCollapsed) walk(n.replies)
+                }
+                is CommentNode.More -> out += CommentRow.More(n, n.name in loadingMore)
+            }
+        }
+        walk(tree)
+        return out
+    }
+
+    private suspend fun parse(post: Post): List<MdBlock> =
+        if (post.selftext.isBlank()) emptyList() else withContext(Dispatchers.Default) { MarkdownParser.parse(post.selftext, post.inlineMedia) }
+
+    companion object {
+        fun count(nodes: List<CommentNode>): Int = nodes.sumOf {
+            when (it) {
+                is CommentNode.Comment -> 1 + count(it.replies)
+                is CommentNode.More -> it.count
+            }
+        }
+
+        fun names(nodes: List<CommentNode>): List<String> = nodes.flatMap {
+            when (it) {
+                is CommentNode.Comment -> listOf(it.name) + names(it.replies)
+                is CommentNode.More -> emptyList()
+            }
+        }
+
+        /** Puts [replacement] where the node named [name] was, anywhere in the tree. */
+        fun replace(nodes: List<CommentNode>, name: String, replacement: List<CommentNode>): List<CommentNode> =
+            nodes.flatMap { n ->
+                when {
+                    n.name == name -> replacement
+                    n is CommentNode.Comment -> listOf(n.copy(replies = replace(n.replies, name, replacement)))
+                    else -> listOf(n)
+                }
+            }
+
+        fun shift(n: CommentNode, by: Int): CommentNode = when (n) {
+            is CommentNode.Comment -> n.copy(depth = n.depth + by, replies = n.replies.map { shift(it, by) })
+            is CommentNode.More -> n.copy(depth = n.depth + by)
+        }
+    }
+}

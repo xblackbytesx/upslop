@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
+package com.xblackbytesx.upslop.ui.feed
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.reddit.Feed
+import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.reddit.TimeRange
+import com.xblackbytesx.upslop.ui.FeedKey
+import com.xblackbytesx.upslop.ui.LocalNav
+import com.xblackbytesx.upslop.ui.post.SubIcon
+import com.xblackbytesx.upslop.ui.theme.Motion
+import com.xblackbytesx.upslop.ui.theme.Shapes
+import com.xblackbytesx.upslop.ui.theme.Up
+import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import kotlinx.coroutines.launch
+
+/** Sort, then time range for the sorts that have one. Choosing a sort without a range closes the sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SortSheet(sort: Sort, time: TimeRange, sorts: List<Sort>, onDismiss: () -> Unit, onPick: (Sort, TimeRange) -> Unit) {
+    val haptics = rememberHaptics()
+    var chosen by remember { mutableStateOf(sort) }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Up.palette.raised, sheetState = fullSheet()) {
+        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text("Sort", style = MaterialTheme.typography.titleLarge, color = Up.palette.ink, modifier = Modifier.padding(start = 8.dp, bottom = 8.dp))
+            sorts.forEach { s ->
+                SheetRow(
+                    label = s.name.lowercase().replaceFirstChar { it.uppercase() },
+                    selected = s == chosen,
+                ) {
+                    haptics.tick()
+                    chosen = s
+                    if (!s.timed) {
+                        onPick(s, time)
+                        onDismiss()
+                    }
+                }
+            }
+            AnimatedVisibility(chosen.timed, enter = expandVertically(Motion.settle()) + fadeIn(), exit = shrinkVertically(Motion.settle()) + fadeOut()) {
+                Column(Modifier.padding(top = 8.dp, start = 8.dp)) {
+                    Text("From", style = MaterialTheme.typography.labelLarge, color = Up.palette.inkMuted)
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TimeRange.entries.forEach { t ->
+                            FilterChip(
+                                selected = chosen == sort && t == time,
+                                onClick = {
+                                    haptics.tick()
+                                    onPick(chosen, t)
+                                    onDismiss()
+                                },
+                                label = { Text(timeLabel(t)) },
+                                shape = Shapes.pill,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Up.palette.upSoft,
+                                    selectedLabelColor = Up.palette.up,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The feeds you can open (decision 5): your merged subscriptions, your
+ * multireddits, and every subreddit you follow, filterable as you type.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
+    val nav = LocalNav.current
+    val haptics = rememberHaptics()
+    val following by graph.following.snapshot.collectAsStateWithLifecycle()
+    val query = rememberTextFieldState()
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
+    fun open(feed: Feed) {
+        haptics.tick()
+        onDismiss()
+        nav.go(FeedKey(feed))
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Up.palette.raised, sheetState = fullSheet()) {
+        val q = query.text.toString().trim().lowercase()
+        val multis = following.multis.filter { q.isEmpty() || it.displayName.lowercase().contains(q) }
+        val subs = following.subreddits.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.title.lowercase().contains(q) }
+        Column(Modifier.fillMaxHeight(0.92f)) {
+            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    state = query,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Find a subreddit or multireddit") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+                    shape = Shapes.pill,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        unfocusedBorderColor = Up.palette.outline,
+                        focusedBorderColor = Up.palette.brand,
+                    ),
+                )
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    if (refreshing) {
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Up.palette.brand)
+                    } else {
+                        IconButton(onClick = {
+                            refreshing = true
+                            scope.launch {
+                                runCatching { graph.following.refresh() }.onFailure { haptics.reject() }
+                                refreshing = false
+                            }
+                        }) { Icon(Icons.Rounded.Refresh, "Refresh the list", tint = Up.palette.inkMuted) }
+                    }
+                }
+            }
+            LazyColumn(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 32.dp)) {
+                if (q.isEmpty()) {
+                    item(key = "home") {
+                        FeedRow(Icons.Rounded.Home, "Your subreddits", "${following.subreddits.size} followed, nothing else") {
+                            haptics.tick()
+                            onDismiss()
+                        }
+                    }
+                }
+                if (multis.isNotEmpty()) {
+                    item(key = "multis-h") { Header("Multireddits") }
+                    items(multis, key = { "m-" + it.path }) { m ->
+                        FeedRow(Icons.Rounded.ViewAgenda, m.displayName, "${m.subreddits.size} subreddits") {
+                            open(Feed.Multi(m.path, m.displayName))
+                        }
+                    }
+                }
+                if (subs.isNotEmpty()) {
+                    item(key = "subs-h") { Header("Subreddits") }
+                    items(subs, key = { "s-" + it.name }) { s ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(Shapes.chip).clickable { open(Feed.Sub(s.name)) }.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SubIcon(s.name, s.iconUrl, 32)
+                            Spacer(Modifier.width(12.dp))
+                            Text(s.label, style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Header(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        color = Up.palette.inkMuted,
+        modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+private fun FeedRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(Shapes.chip).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(32.dp).clip(Shapes.pill).background(Up.palette.upSoft), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = Up.palette.up, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Up.palette.inkFaint)
+        }
+    }
+}
+
+@Composable
+private fun SheetRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(Shapes.chip).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = if (selected) Up.palette.up else Up.palette.ink, modifier = Modifier.weight(1f))
+        if (selected) Icon(Icons.Rounded.Check, null, tint = Up.palette.up)
+    }
+}
+
+/** A sheet that opens fully, never half way. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun fullSheet(): SheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))

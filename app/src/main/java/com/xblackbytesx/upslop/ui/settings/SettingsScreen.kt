@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
+package com.xblackbytesx.upslop.ui.settings
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.BuildConfig
+import com.xblackbytesx.upslop.Legal
+import com.xblackbytesx.upslop.data.AuthState
+import com.xblackbytesx.upslop.data.Autoplay
+import com.xblackbytesx.upslop.data.ConfigBackup
+import com.xblackbytesx.upslop.data.NsfwMode
+import com.xblackbytesx.upslop.data.Settings
+import com.xblackbytesx.upslop.ui.LicensesKey
+import com.xblackbytesx.upslop.ui.LocalNav
+import com.xblackbytesx.upslop.ui.common.openInBrowser
+import com.xblackbytesx.upslop.ui.theme.Shapes
+import com.xblackbytesx.upslop.ui.theme.ThemeMode
+import com.xblackbytesx.upslop.ui.theme.Up
+import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreen(graph: AppGraph) {
+    val nav = LocalNav.current
+    val context = LocalContext.current
+    val haptics = rememberHaptics()
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val s by graph.settings.settings.collectAsStateWithLifecycle()
+    val auth by graph.auth.state.collectAsStateWithLifecycle()
+    var confirmSignOut by remember { mutableStateOf(false) }
+    var pendingImport by remember { mutableStateOf<ConfigBackup.Parsed.Ok?>(null) }
+    fun set(change: (Settings) -> Settings) {
+        haptics.tick()
+        graph.settings.update(change)
+    }
+
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = ConfigBackup.export(graph.auth.app, graph.settings.current, BuildConfig.VERSION_NAME, System.currentTimeMillis())
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray()) } != null }.getOrDefault(false)
+            }
+            if (ok) haptics.confirm() else haptics.reject()
+            snackbar.showSnackbar(if (ok) "Config saved." else "Couldn't write that file.")
+        }
+    }
+    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readNBytes(ConfigBackup.MAX_BYTES + 1) } }.getOrNull()
+            }
+            when (val parsed = bytes?.let(ConfigBackup::parse) ?: ConfigBackup.Parsed.Bad("Couldn't read that file.")) {
+                is ConfigBackup.Parsed.Bad -> {
+                    haptics.reject()
+                    snackbar.showSnackbar(parsed.reason)
+                }
+                is ConfigBackup.Parsed.Ok -> pendingImport = parsed
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = Up.palette.background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Up.palette.background),
+                navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+                title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                .windowInsetsPadding(WindowInsets.navigationBars).padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Section("Look") {
+                Label("Theme")
+                Segments(ThemeMode.entries, s.theme, { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } }) { v -> set { it.copy(theme = v) } }
+                Toggle("True black", "Pure black in dark mode, for OLED screens.", s.trueBlack) { v -> set { it.copy(trueBlack = v) } }
+                Toggle("Haptics", "Feel votes, saves and gestures land.", s.haptics) { v -> graph.settings.update { it.copy(haptics = v) } }
+            }
+            Section("Media") {
+                Label("Play videos in the feed")
+                Segments(Autoplay.entries, s.autoplay, {
+                    when (it) {
+                        Autoplay.ALWAYS -> "Always"
+                        Autoplay.WIFI -> "Wi-Fi only"
+                        Autoplay.NEVER -> "Never"
+                    }
+                }) { v -> set { it.copy(autoplay = v) } }
+                Toggle("Start muted", "Feed videos play without sound until you unmute.", s.startMuted) { v -> set { it.copy(startMuted = v) } }
+                Toggle("Data saver", "Smaller pictures, video up to 720p.", s.dataSaver) { v -> set { it.copy(dataSaver = v) } }
+            }
+            Section("Content") {
+                Label("NSFW posts")
+                Segments(NsfwMode.entries, s.nsfw, {
+                    when (it) {
+                        NsfwMode.BLUR -> "Blur"
+                        NsfwMode.SHOW -> "Show"
+                        NsfwMode.HIDE -> "Hide"
+                    }
+                }) { v -> set { it.copy(nsfw = v) } }
+                Toggle("Blur spoilers", "Spoiler pictures stay hidden until you tap.", s.blurSpoilers) { v -> set { it.copy(blurSpoilers = v) } }
+                Toggle(
+                    "Next thread button",
+                    "On a post: tap for the next thread, hold for the one before. Drag it anywhere.",
+                    s.jumpButton,
+                ) { v -> set { it.copy(jumpButton = v) } }
+            }
+            Section("Account") {
+                when (val a = auth) {
+                    is AuthState.SignedIn -> {
+                        Text("Signed in as u/${a.username}", style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
+                        Text("Your app's client id: ${mask(a.config.clientId)}", style = MaterialTheme.typography.bodySmall, color = Up.palette.inkMuted)
+                        TextButton(onClick = { confirmSignOut = true }) { Text("Sign out", color = Up.palette.nsfw) }
+                    }
+                    else -> Text("Not signed in.", style = MaterialTheme.typography.bodyMedium, color = Up.palette.inkMuted)
+                }
+            }
+            Section("Backup") {
+                Text(
+                    "Your settings and your app's client id, as a file you keep. Never your sign-in: after importing on a new phone, connect once.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { exporter.launch("upslop-config.json") }) { Text("Export config") }
+                    TextButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import config") }
+                }
+            }
+            Section("About") {
+                Text("UpSlop ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
+                Text(Legal.COPYRIGHT, style = MaterialTheme.typography.bodySmall, color = Up.palette.inkMuted)
+                Text(
+                    "Free software under the GNU AGPL 3.0 or later, with NO WARRANTY. No ads, no analytics, no tracking: UpSlop talks only to Reddit and the hosts of the media you open.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { nav.go(LicensesKey) }) { Text("Licenses") }
+                    TextButton(onClick = { openInBrowser(context, Legal.SOURCE_URL) }) { Text("Source code") }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text("Sign out?") },
+            text = { Text("UpSlop forgets your sign-in and tells Reddit to revoke it. Your app's client id stays, so connecting again is one tap.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    scope.launch { graph.signOut() }
+                }) { Text("Sign out") }
+            },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
+        )
+    }
+    pendingImport?.let { parsed ->
+        val date = remember(parsed) {
+            if (parsed.file.exportedAt > 0) DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(parsed.file.exportedAt)) else "an unknown date"
+        }
+        val sameApp = parsed.app == null || parsed.app == graph.auth.app
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text("Import this config?") },
+            text = {
+                Text(
+                    "Saved $date. It replaces all your settings." +
+                        if (!sameApp) " It also names a different Reddit app (${mask(parsed.app.clientId)}), which is not switched to while you are signed in: sign out first and import it on the Connect screen to use it." else "",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImport = null
+                    haptics.confirm()
+                    graph.settings.replace(parsed.file.settings)
+                    scope.launch { snackbar.showSnackbar("Config imported.") }
+                }) { Text("Import") }
+            },
+            dismissButton = { TextButton(onClick = { pendingImport = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** "abcd…wxyz": enough to recognize your app, not to copy it from a screenshot. */
+private fun mask(id: String) = if (id.length <= 8) id else id.take(4) + "…" + id.takeLast(4)
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(Shapes.card).background(Up.palette.card).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = Up.palette.ink)
+        content()
+    }
+}
+
+@Composable
+private fun Label(text: String) {
+    Text(text, style = MaterialTheme.typography.labelLarge, color = Up.palette.inkMuted)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun <T> Segments(options: List<T>, selected: T, label: (T) -> String, onPick: (T) -> Unit) {
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        options.forEachIndexed { i, o ->
+            SegmentedButton(
+                selected = o == selected,
+                onClick = { onPick(o) },
+                shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                colors = SegmentedButtonDefaults.colors(
+                    activeContainerColor = Up.palette.upSoft,
+                    activeContentColor = Up.palette.up,
+                    inactiveContainerColor = Up.palette.card,
+                ),
+                label = { Text(label(o), maxLines = 1) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, body: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(Shapes.chip).clickable { onChange(!value) }.padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = Up.palette.inkMuted)
+        }
+        Switch(
+            checked = value,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = Up.palette.brand, checkedThumbColor = Up.palette.onBrand),
+        )
+    }
+}

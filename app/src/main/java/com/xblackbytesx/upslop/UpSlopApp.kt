@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
+package com.xblackbytesx.upslop
+
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.gif.AnimatedImageDecoder
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.xblackbytesx.upslop.data.Auth
+import com.xblackbytesx.upslop.data.Following
+import com.xblackbytesx.upslop.data.Interactions
+import com.xblackbytesx.upslop.data.PostCache
+import com.xblackbytesx.upslop.data.SettingsStore
+import com.xblackbytesx.upslop.data.SignInFlow
+import com.xblackbytesx.upslop.media.Playback
+import com.xblackbytesx.upslop.reddit.RedditApi
+import com.xblackbytesx.upslop.reddit.RedditClient
+import com.xblackbytesx.upslop.reddit.TokenApi
+import com.xblackbytesx.upslop.reddit.Wire
+import com.xblackbytesx.upslop.security.SecretBox
+import com.xblackbytesx.upslop.security.SecretCodec
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okio.Path.Companion.toOkioPath
+
+class UpSlopApp : Application(), SingletonImageLoader.Factory {
+    val graph: AppGraph by lazy { AppGraph(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        val graph = graph
+        graph.scope.launch {
+            graph.settings.settings.collect { graph.playback.capTo720 = it.dataSaver }
+        }
+    }
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader = graph.imageLoader
+}
+
+/**
+ * Everything long-lived, built once (decision 6). Small enough that a DI
+ * framework would only add build time.
+ */
+class AppGraph(
+    private val context: Context,
+    secrets: SecretCodec = SecretBox(),
+    /** Tests point the client at a fake Reddit. */
+    apiBase: String = "https://oauth.reddit.com/",
+    tokenUrl: String = com.xblackbytesx.upslop.reddit.OAuth.TOKEN,
+) {
+    /** App-wide work. A failure in one job is logged, never a crash (release builds strip the log). */
+    val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> android.util.Log.w("UpSlop", "background job failed", e) },
+    )
+    val settings = SettingsStore(context.filesDir)
+
+    /** API traffic: no redirects, the bearer only to oauth.reddit.com (decision 9). */
+    val http: OkHttpClient = Wire.baseClient()
+
+    /**
+     * Pictures and video: redirects allowed (CDNs use them), never a token,
+     * no cookies, the same connection pool and dispatcher as the API.
+     */
+    val mediaHttp: OkHttpClient = http.newBuilder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().header("User-Agent", userAgent()).build())
+        }
+        .build()
+
+    fun userAgent(): String = Wire.userAgent(BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME, auth.username)
+
+    val tokenApi = TokenApi(http, ::userAgent, tokenUrl = tokenUrl)
+    val auth = Auth(context.noBackupFilesDir, secrets, tokenApi)
+    val client = RedditClient(http, auth, ::userAgent, base = apiBase)
+    val api = RedditApi(client)
+
+    val following = Following(api, context.noBackupFilesDir)
+    val signIn = SignInFlow(auth, api, following)
+    val interactions = Interactions(api, scope)
+    val posts = PostCache()
+    val playback = Playback(context, mediaHttp)
+
+    val imageLoader: ImageLoader by lazy {
+        ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = { mediaHttp }))
+                // Gifs in comments move (decision 22); the platform decoder, no bundled one.
+                add(AnimatedImageDecoder.Factory())
+            }
+            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.25).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("images").toOkioPath())
+                    .maxSizeBytes(512L * 1024 * 1024)
+                    .build()
+            }
+            .build()
+    }
+
+    /** Whether the current network is metered, for "autoplay on Wi-Fi only". */
+    fun isMetered(): Boolean {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+        return cm.isActiveNetworkMetered
+    }
+
+    /** Signs out and forgets what was fetched for the account. */
+    suspend fun signOut() {
+        auth.signOut()
+        following.clear()
+        playback.stop("feed")
+    }
+}
+
+val Context.graph: AppGraph get() = (applicationContext as UpSlopApp).graph

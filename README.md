@@ -1,0 +1,74 @@
+# UpSlop
+
+A modern Reddit client for Android that you connect with your own API key.
+Your subscriptions, beautifully, and nothing else.
+
+## Features
+
+- **Bring your own key.** Paste the client id of your own Reddit "installed
+  app" and sign in through your browser. No key baked into the app, no
+  recompiling after updates.
+- **Only what you follow.** Home is the posts of your subscriptions, merged
+  on the phone. No suggestions, no algorithmic feed.
+- **Multireddits** and every subreddit you follow, one tap away.
+- **Cards** with media on top: pictures, galleries and video play inside
+  the app, Reddit video and gifs inline in the feed.
+- **Full-screen viewer** with pinch and double-tap zoom, gallery paging,
+  video controls and drag to dismiss.
+- **Comments** with Markdown, spoilers, colored thread rails and tap to fold;
+  pictures, gifs and emotes in the text; save a comment; a next-thread
+  button you can drag anywhere.
+- **Light, dark and true black** for OLED.
+- **Smooth and tactile**: springs, shared element transitions, a rolling
+  score and haptics that mean something.
+- **Config backup**: export your settings and client id to a file, import
+  it on a new phone.
+- **No ads, no subscriptions, no tracking.** No Google services; works on
+  GrapheneOS.
+
+## Getting a Reddit client id
+
+1. Signed in to Reddit, open https://www.reddit.com/prefs/apps.
+2. Create an app of type **installed app** with redirect uri `upslop://auth`.
+3. Copy the code under the app's name into UpSlop and press Connect.
+
+An existing app works too: edit its redirect uri to `upslop://auth`.
+Reddit reviews new API apps before they work (since late 2025).
+
+## Building
+
+Docker is the only requirement. The `Makefile` lists every target:
+
+```
+make test       # unit and screenshot tests
+make keystore   # once: your release signing key
+make release    # build-output/upslop-release.apk
+```
+
+Requires Android 17 (API 37). The design and its decisions live in
+[AGENTS.md](AGENTS.md).
+
+## License
+
+UpSlop, a Reddit client for Android that you connect with your own API key.
+Copyright (C) 2026 xblackbytesx
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed WITHOUT ANY WARRANTY. See [LICENSE](LICENSE).
+
+Built on:
+
+- Android Jetpack (Compose, Material 3, Navigation 3, Lifecycle), Media3
+  ExoPlayer, Accompanist and Guava (Apache-2.0)
+- Kotlin, kotlinx.coroutines and kotlinx.serialization by JetBrains (Apache-2.0)
+- OkHttp and Okio by Square, and Coil (Apache-2.0)
+- [commonmark-java](https://github.com/commonmark/commonmark-java) (BSD-2-Clause)
+- [Figtree](https://github.com/erikdkennedy/figtree) font (SIL Open Font License 1.1)
+
+The app shows these notices and the full license texts under Settings >
+About > Licenses.
+
+UpSlop is not affiliated with or endorsed by Reddit, Inc. Reddit is a trademark
+of Reddit, Inc.

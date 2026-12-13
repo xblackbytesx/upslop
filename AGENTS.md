@@ -1,0 +1,308 @@
+# UpSlop: the contract
+
+This file is the living contract for UpSlop. Read it before changing
+anything. A change that goes against a decision starts as a new or amended
+decision here (with the date and the reason), in the same change as the
+code. Code comments cite decisions by number.
+
+## Mission
+
+A modern, native Android Reddit client that you connect with your own
+Reddit API key. It shows the content of the subreddits you follow, with
+satisfying motion and haptics, and nothing else: no ads, no
+subscriptions, no tracking, no algorithmic feed.
+
+## Module map
+
+| Module | What it is |
+|---|---|
+| `reddit/` | Pure Kotlin JVM. OAuth (`OAuth`, `ClientConfig`, `TokenApi`), the API client (`RedditClient`, `RedditApi`), models, JSON parsing and media resolution (`Parse`), the merged feed (`MergedFeed`). No Android imports. |
+| `app/.../data/` | `Auth` (account.json, sealed refresh token), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache`, `SettingsStore`, `ConfigBackup`. |
+| `app/.../media/` | `Playback`: the one ExoPlayer, its cache and ownership rules. |
+| `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
+| `app/.../ui/` | `Root` (Navigation 3 keys), `connect/`, `feed/` (feed screen, sheets), `post/` (cards, media, vote pill), `comments/`, `viewer/` (full-screen media, zoom), `markdown/`, `settings/`, `theme/`, `common/`. |
+| `docker/`, `Makefile` | The only supported build (decision 20). |
+
+## Decisions
+
+1. **Name, license, tone (2026-12-13).** UpSlop, AGPL-3.0-or-later from the
+   first commit. Plain American English in the UI, no jargon in the main
+   path, no em dashes.
+
+2. **Bring your own key (2026-12-13).** UpSlop ships no Reddit client id.
+   You create an "installed app" at reddit.com/prefs/apps and paste its
+   client id on the Connect screen; it is stored on the phone and in the
+   config backup (16). Changing the client id starts a new account
+   record, because a grant belongs to the app that got it. Reddit has
+   reviewed new API apps case by case since late 2025; existing apps keep
+   working, which is the owner's situation.
+
+3. **OAuth flow (2026-12-13).** Authorization code grant for installed
+   apps (Basic auth with the client id and an empty secret),
+   `duration=permanent`, opened in your browser through a Custom Tab
+   (extras set by hand, no androidx.browser), never a WebView. The
+   redirect is a custom scheme, default `upslop://auth`; any redirect that
+   starts with `upslop://` may be entered (only our own scheme can come
+   back to us). `MainActivity` is `singleTask` so the redirect returns to
+   the window that started it. A pending sign-in stores a 32-byte random
+   state nonce in `pending-sign-in.json`, single use, ten minutes; a
+   redirect without that exact state (constant-time compare) is ignored
+   silently. Every scope the roadmap needs through M3 is asked for once
+   (`OAuth.SCOPES`), so later milestones do not send you back through the
+   consent screen. A redirect registered for another app (for example
+   `infinity://localhost`) cannot work: edit the app's redirect uri on
+   Reddit.
+
+4. **Your subreddits, merged on the phone (2026-12-13).** Home is the
+   posts of what you follow and nothing else. Reddit's own front page
+   mixes in recommendations, so UpSlop builds the feed from your
+   subscription list: names are joined into `/r/a+b+c` paths (at most 80
+   names and 1800 characters each; the real Reddit limit is unverified),
+   each path is a listing, and several listings are merged by always
+   taking the best head by the sort's key (hot score with Reddit's
+   published formula, time, score). Each listing's own order is kept.
+   The merged feed offers Hot, New and Top; Rising and Controversial
+   have no comparable key across listings and are offered only on single
+   subreddits and multireddits. Reddit's "home" and "popular" feeds may
+   come later as separate, clearly named feeds (M4), never as the
+   default. The subscription list is cached in `following.json`,
+   refreshed when older than six hours or on pull to refresh; a failed
+   refresh keeps the last good copy.
+
+5. **Feeds and multireddits (2026-12-13).** The title of the home feed
+   opens the feed sheet: your subreddits, your multireddits
+   (`/api/multi/mine`) and every followed subreddit and profile, filtered
+   as you type. A subreddit or multireddit opens as its own screen on top
+   of home; home stays your merged feed. Every feed goes through
+   `MergedFeed`; a single subreddit or multi is one path.
+
+6. **No DI framework; a pure Reddit module (2026-12-13).** `AppGraph` in
+   the Application builds the long-lived objects once. Everything that
+   speaks Reddit lives in `:reddit`, free of Android, tested on the plain
+   JVM against MockWebServer.
+
+7. **Navigation 3 (2026-12-13).** The back stack is plain state with
+   typed, serializable keys; predictive back, per-entry ViewModels and
+   saved scroll positions come from the entry decorators. Signing in
+   resets the stack to home; signing out (or Reddit revoking the grant)
+   resets it to Connect.
+
+8. **Latest Android only (2026-12-13).** minSdk = targetSdk = 37
+   (Android 17), compileSdk 37.2. New platform and Compose APIs are used
+   where they simplify code, without compat shims. Raising the floor
+   needs no discussion; lowering it does.
+
+9. **Security model (2026-12-13).**
+   - The refresh token is sealed with AES-256-GCM under a non-exportable
+     Keystore key (StrongBox when present, `setUnlockedDeviceRequired`),
+     bound to the account id as associated data, in `account.json` in
+     `noBackupFilesDir`. The access token lives in memory only and is
+     refreshed under a lock. If the Keystore key is gone you sign in
+     again; nothing falls back to plaintext. `toString` hides tokens.
+   - The client id is stored plainly: for an installed app it is an
+     identifier, printed in every authorization URL.
+   - API calls go only to `oauth.reddit.com` (checked per request), the
+     token endpoint only to `www.reddit.com`. API redirects are never
+     followed (Reddit answers a missing subreddit with one; a redirect
+     could carry the bearer elsewhere). Media uses a separate client
+     derived from the same pool: redirects allowed, never a token.
+   - HTTPS only and the system trust store only
+     (`network_security_config.xml`); no user CAs.
+   - Permissions: `INTERNET` and `ACCESS_NETWORK_STATE` (metered check for
+     autoplay). Media3's `WAKE_LOCK` is removed from the manifest; no
+     storage permission (backups go through the system file picker).
+   - `allowBackup=false` and the extraction rules exclude everything.
+   - No WebView anywhere. Markdown is never rendered as HTML (19).
+   - Signing out revokes the refresh token at Reddit, best effort.
+
+10. **Rate limits (2026-12-13).** `RedditClient` reads
+    `x-ratelimit-remaining` and `-reset`; when the window is spent, calls
+    wait for the reset instead of being refused. A 429 is shown as
+    "slow down", never retried in a loop. The User-Agent follows Reddit's
+    format: `android:<package>:v<version> (by /u/<name>)`.
+
+11. **Card layout (2026-12-13).** The default (and for now only) layout
+    is cards: media on top, inset 6 dp with concentric corners (card 20,
+    media 14); then the meta line (subreddit icon and name, age, author,
+    tags), the title, a text preview for self posts; then the actions:
+    the vote pill (up, score, down), comments, save, share. Cards show
+    media between 4:5 and 2.4:1; the viewer shows all of it.
+
+12. **Media resolution (2026-12-13).** `Parse.media` decides once per
+    post, in this order: gallery (`media_metadata` in `gallery_data`
+    order, failed items skipped, animated items as mp4), Reddit video
+    (HLS preferred, it carries audio; DASH and the mp4 fallback kept),
+    `reddit_video_preview`, a gif's mp4 variant, imgur `.gifv` as `.mp4`,
+    direct https `.mp4`, an image, a link with its preview, nothing. A
+    crosspost without its own media uses its parent's. Redgifs,
+    Streamable, imgur albums and YouTube are M3.
+
+13. **Pictures (2026-12-13).** Coil 3 over the shared OkHttp, 25% memory
+    cache, 512 MB disk cache. Cards load the smallest Reddit preview at
+    least as wide as the screen (two thirds with data saver), never the
+    original. The viewer shows the card's copy at once (placeholder
+    memory key) while loading the original at up to twice the screen
+    size. NSFW posts are blurred (default), shown or hidden; spoilers are
+    blurred by default; the first tap on a veil reveals, the next opens.
+
+14. **Video (2026-12-13).** One ExoPlayer for the whole app, created on
+    first use. Screens claim it with an owner name; claiming the video
+    that is already loaded keeps its position (the feed hands a playing
+    video to the viewer and back without a restart); releasing pauses
+    only if the releaser still owns it. Muted playback never takes audio
+    focus, so scrolling past a video does not pause your music. The feed
+    plays the video card that is at least 60% visible and nearest the
+    middle, per the autoplay setting (always, Wi-Fi only via the metered
+    check, never). Feed videos loop. TextureView surfaces in cards and
+    viewer: they clip to rounded corners and move with the shared
+    element. 256 MB LRU video cache. Data saver caps adaptive video at
+    1280 on the long side. The app pauses video when it leaves the
+    screen. While a video plays or buffers toward playing, the window
+    keeps the screen on (`FLAG_KEEP_SCREEN_ON`, no wake lock, so no
+    permission); pausing, stopping or leaving clears it (2026-12-13: the
+    screen used to dim and sleep mid-video).
+
+15. **Look (2026-12-13).** Own palette, no Material You: quiet neutrals
+    so media carries the color. Orange means up and is the brand,
+    periwinkle means down, amber means saved, in every theme. Light,
+    dark, or following the phone; optional true black for OLED, where
+    every surface is #000 and cards get a hairline edge instead of a
+    lighter fill. Figtree (OFL, bundled) for everything.
+
+16. **Config backup (2026-12-13).** Settings are one `@Serializable`
+    value; the backup is readable JSON (`upslop-config`, version 1) with
+    the settings and your app's client id, saved and opened through the
+    system file picker. It never holds a token. Import checks format,
+    version and client id, caps the file at 256 KiB, and asks before
+    replacing settings. On the Connect screen an import fills in the
+    client id, so a new phone is one tap from signed in. What you follow
+    lives on Reddit and comes back by itself.
+
+17. **Motion and haptics (2026-12-13).** Springs everywhere,
+    interruptible. Layout moves without bounce; only a tap's own reward
+    (a vote arrow, the save mark) overshoots a little. The score rolls up
+    or down to its new value. Pictures fly from card to viewer and back
+    (shared elements); the viewer follows the finger on drag to dismiss
+    and ticks when letting go will close it. Haptics have one vocabulary
+    (`Haptics`): toggle on/off for votes and saves, segment tick for
+    choices, threshold for gestures, confirm/reject for results. A
+    setting turns them all off.
+
+18. **Optimistic votes and saves (2026-12-13).** The tap changes the
+    screen at once; the request follows; a failure puts it back with a
+    message. Each thing has its own Compose state, so a vote recomposes
+    one card. Rapid taps coalesce to the last wanted state. Fresh data
+    from Reddit clears local marks. Archived and locked posts refuse
+    votes with a reject haptic.
+
+19. **Markdown and comments (2026-12-13).** Reddit Markdown parsed with
+    commonmark (GFM tables, strikethrough) plus Reddit spoilers (`>!x!<`,
+    tap to reveal) and superscript, in the ViewModel, off the main
+    thread, once per comment, so rows have their final height on first
+    layout. Drawn with our own composables, never HTML; pictures Reddit
+    hosts for the text are drawn (22), other inline images become links. Reddit links (subreddits, posts, multireddits, redd.it)
+    open inside UpSlop; others in your browser. Comments are a flattened
+    tree with colored rails per depth; tapping a comment folds its
+    thread; "N more replies" uses `/api/morechildren` (100 ids per call),
+    "Continue this thread" refetches the parent's subtree.
+
+20. **Containerized build (2026-12-13).** Docker + Makefile is the only
+    supported build; CI runs the same Gradle tasks. Same stack as
+    SlopBuddy: Kotlin 2.5, AGP 9.5, Compose BOM 2026.12, Navigation 3,
+    Media3 1.11, Coil 3.6, JDK 21, Gradle 9.8 (SHA-pinned wrapper). Two
+    build types only: debug (`.debug` id) for development, release (R8,
+    own key) for daily use.
+
+21. **No Google services, no telemetry (2026-12-13).** No Firebase, no
+    Play Services, no analytics, no crash reporting. Works on GrapheneOS.
+    Release builds strip `android.util.Log`.
+
+22. **Pictures, gifs and emotes in comments (2026-12-13).** Comments and
+    self posts carry `media_metadata`; `Parse.inlineMedia` keeps the
+    finished items (`Image`, `AnimatedImage`) as `InlineMedia` by media
+    id. The Markdown parser takes that map: `![gif](id)`, a link to a
+    known preview.redd.it / i.redd.it upload, or such a bare link standing
+    alone becomes a picture block that splits its paragraph; an emote
+    (`emote|...`) is drawn at text size in the line. Unknown ids stay
+    links. Picture blocks size from Reddit's numbers (at most 260 dp
+    tall), so rows keep their final height on first layout. Gifs decode
+    with Coil's platform `AnimatedImageDecoder` (coil-gif), not the one
+    ExoPlayer (14), because a thread can hold several; data saver shows
+    their still until opened. Tap opens `PictureKey`: the same viewer,
+    zoom and drag to dismiss as post media, with only close and open in
+    browser. Comments get the save button beside the vote pill (18).
+
+23. **Next-thread button (2026-12-13).** A round button on the post page:
+    tap scrolls to the next top-level comment below the top of the
+    screen, a long press to the start of the thread you are in or the
+    one above (then the post). Drag it anywhere; it stays where you let
+    go on every post, stored as fractions of the free area (settings
+    `jumpButtonX`/`Y`, default bottom right, 16 dp from the edges and
+    above the navigation bar), so it keeps its corner when the phone
+    turns. A setting turns it off. The list gets extra bottom room while
+    it shows.
+
+24. **License notices from the first commit (2026-12-13).** UpSlop is
+    AGPL-3.0-or-later, Copyright (C) 2026 xblackbytesx. Every source file
+    starts with an SPDX line and that copyright line (a test checks the
+    Kotlin files). The app carries its own notices, as AGPL sections 5
+    and 6 ask of a distributed binary: Settings > About shows the
+    copyright, the license and that there is no warranty, with buttons
+    for the source code (`Legal.SOURCE_URL`) and the Licenses screen.
+    That screen repeats the full notice, opens the complete AGPL text, and
+    lists every third-party component shipped in the APK with its license
+    text and any NOTICE it requires (today only kotlinx.coroutines'). The
+    texts live in `assets/licenses/`; `AGPL-3.0.txt` is a byte copy of
+    `LICENSE`, guarded by a test. A dependency added to the APK gets an
+    entry in `Legal.components` in the same change, and its license text
+    if it is a new one. Only licenses compatible with AGPL-3.0 may ship
+    (Apache-2.0, MIT, BSD, OFL for fonts, GPL-3.0, LGPL); anything else is
+    a new decision first.
+
+## Milestones
+
+- **M1 Read (built 2026-12-13, device-untested).** Connect with your own
+  key, merged home feed, subreddits, multireddits, sorts, cards, votes
+  and saves, images, galleries, inline Reddit video and gifs, full-screen
+  viewer with zoom and drag to dismiss, post page with comments and
+  Markdown, light/dark/true black, settings, config backup and import.
+- **M2 Take part.** Reply, edit and delete comments; submit posts; inbox
+  with unread count; subscribe and unsubscribe; create and edit
+  multireddits; saved and history lists; user profiles.
+- **M3 Media breadth.** Redgifs, Streamable, imgur albums, YouTube handoff,
+  save media to the phone, picture in picture.
+- **M4 Find and filter.** Search; keyword, subreddit and flair filters;
+  hide read posts; Reddit's home and popular feeds as opt-in extras.
+- **M5 Polish and release.** Baseline profile module, more than one
+  account, tablets and foldables, public GitHub release.
+
+## Verification so far
+
+- 2026-12-13: zoom in the viewer no longer turns black. Lifting the last
+  finger while zoomed gave `calculateCentroid` no finger to average
+  (`Offset.Unspecified`, NaN), and the NaN offset moved the picture out
+  of sight; events without a centroid are now skipped and `snap` refuses
+  non-finite values. Checked against the Compose 1.13 bytecode, not yet
+  on the phone.
+
+- `:reddit` tests (OAuth, tokens, client, parsing, merged feed) and app
+  tests (startup and manifest, auth, config backup, links, and an
+  end-to-end Robolectric screenshot test against `FakeReddit`) pass.
+- Not yet verified on a phone or against real Reddit: the sign-in
+  round trip, the subreddit-count limit of joined paths, HLS playback,
+  shared element transitions, haptics feel.
+
+## Working notes
+
+- Tests: Robolectric with native graphics; Coil must use software bitmaps
+  there (`allowHardware(false)`), or the render thread aborts.
+- `ScreenshotTest` touches NIO buffers on the test thread first: when a
+  Coil decode thread made Robolectric's first `java.nio` lookup, the JVM
+  aborted ("Class not found: java/nio/ShortBuffer") about one run in
+  four. Its `@After` also stops Coil, the graph scope and OkHttp. Test
+  JVMs get a 2 GB heap.
+- Release builds strip `android.util.Log` including `isLoggable`,
+  `println` and `wtf`, so library logging goes too (check with dexdump).
+- Use `waitForApp` (idle between checks), not `rule.waitUntil`, for state
+  that needs main-thread work.
+- Never commit, tag or push for the owner; hand over a commit message.

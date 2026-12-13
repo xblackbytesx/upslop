@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window colors only; everything visible is drawn by Compose (ui/theme/Palette.kt). -->
+    <color name="window_light">#FFF4F4F2</color>
+    <color name="window_dark">#FF0E0F11</color>
+    <color name="brand">#FFFF5A1F</color>
+</resources>

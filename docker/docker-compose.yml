@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
+
+name: upslop-android
+
+x-gradle: &gradle
+  image: upslop-android-build
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  volumes:
+    - ..:/src/upslop
+    - gradle-cache:/opt/gradle-home
+
+services:
+  build:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:assembleDebug"]
+  build-release:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:assembleRelease"]
+  test:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":reddit:test", ":app:testDebugUnitTest"]
+  screenshots:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:testDebugUnitTest", "--tests", "*ScreenshotTest*", "--rerun-tasks", "-PupslopScreenshots=/src/upslop/build-output/screenshots"]
+  lint:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:lintDebug"]
+  keystore:
+    <<: *gradle
+    command: ["bash", "docker/make-keystore.sh"]
+
+volumes:
+  gradle-cache:

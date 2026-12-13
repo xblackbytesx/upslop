@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
+
+.gradle
+.kotlin
+build
+app/build
+reddit/build
+build-output
+keystore
+keystore.properties
+.env
