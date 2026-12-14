@@ -6,6 +6,7 @@ package com.xblackbytesx.upslop.media
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
@@ -63,6 +64,14 @@ class Playback(private val context: Context, private val http: OkHttpClient) {
         private set
 
     /**
+     * The speed the viewer plays at (decision 27). Kept for the session, so
+     * the next video you open plays at it too; feed previews always play
+     * at normal speed.
+     */
+    var viewerSpeed by mutableFloatStateOf(1f)
+        private set
+
+    /**
      * A video is meant to be moving: playing, or buffering on its way to
      * it. The activity keeps the screen awake while this is true
      * (decision 14); a pause, a stop or leaving the app clears it.
@@ -83,7 +92,13 @@ class Playback(private val context: Context, private val http: OkHttpClient) {
         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
         .build()
 
-    fun claim(owner: String, key: String, video: VideoRef, muted: Boolean) {
+    /**
+     * Plays [video] for [owner]. Claiming the video that is already loaded
+     * keeps its position, unless [fromStart] (decision 14: a muted preview
+     * opened in the viewer starts over, so you hear it from the beginning).
+     * It plays at [speed]: the viewer passes [viewerSpeed], the feed 1x.
+     */
+    fun claim(owner: String, key: String, video: VideoRef, muted: Boolean, fromStart: Boolean = false, speed: Float = 1f) {
         val url = video.best ?: return
         val p = player
         this.owner = owner
@@ -98,9 +113,12 @@ class Playback(private val context: Context, private val http: OkHttpClient) {
             }.build()
             p.setMediaItem(item)
             p.prepare()
+        } else if (fromStart) {
+            p.seekTo(0)
         }
         // Gifs loop; videos loop in the feed too, like a living picture.
         p.repeatMode = Player.REPEAT_MODE_ONE
+        p.setPlaybackSpeed(speed)
         mute(muted || !video.hasAudio)
         if (appVisible) p.play()
     }
@@ -112,11 +130,20 @@ class Playback(private val context: Context, private val http: OkHttpClient) {
         p.setAudioAttributes(attributes, !mute)
     }
 
-    /** Pauses when [owner] still holds the player. */
+    /** The viewer's speed, for the video playing and the ones you open next. Pitch stays natural. */
+    fun changeViewerSpeed(speed: Float) {
+        viewerSpeed = speed
+        _player?.setPlaybackSpeed(speed)
+    }
+
+    /** Pauses when [owner] still holds the player, back at normal speed for whoever plays it next. */
     fun release(owner: String) {
         if (this.owner != owner) return
         this.owner = null
-        _player?.pause()
+        _player?.run {
+            pause()
+            setPlaybackSpeed(1f)
+        }
     }
 
     /** Stops and unloads: the feed scrolled away from every video. */
@@ -174,5 +201,16 @@ class Playback(private val context: Context, private val http: OkHttpClient) {
 
     companion object {
         const val CACHE_BYTES = 256L * 1024 * 1024
+
+        /**
+         * Viewer speeds (decision 27): three steps slower, four faster.
+         * Below a quarter the picture stutters and the sound is noise;
+         * above 3x speech can't be followed.
+         */
+        val SPEEDS = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
+
+        /** "0.25×", "1×", "1.5×". */
+        fun speedLabel(speed: Float): String =
+            (if (speed == speed.toInt().toFloat()) speed.toInt().toString() else speed.toString().trimEnd('0')) + "×"
     }
 }

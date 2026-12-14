@@ -92,7 +92,15 @@ class AppGraph(
     val signIn = SignInFlow(auth, api, following)
     val interactions = Interactions(api, scope)
     val posts = PostCache()
+
+    /**
+     * Subscriptions Reddit couldn't load this session (gone, private or
+     * banned; decision 4). Home leaves them out until the app restarts, so
+     * finding them costs requests only once.
+     */
+    val unavailable: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val playback = Playback(context, mediaHttp)
+    val downloads = com.xblackbytesx.upslop.media.Downloads(context, mediaHttp, scope)
 
     val imageLoader: ImageLoader by lazy {
         ImageLoader.Builder(context)

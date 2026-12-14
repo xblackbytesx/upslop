@@ -21,6 +21,21 @@ enum class Autoplay { ALWAYS, WIFI, NEVER }
 enum class NsfwMode { BLUR, SHOW, HIDE }
 
 /**
+ * The shape of the media on feed cards (decision 25). Only the media is
+ * shaped: titles and buttons never get cut, so a card stays readable.
+ */
+enum class CardMediaShape {
+    /** Each picture at its own shape, from tall 4:5 to a wide 2.4:1 panorama. */
+    NATURAL,
+
+    /** Tall pictures are cropped to a square; wide ones keep their shape. */
+    CAPPED,
+
+    /** Every picture, video and gallery the same 4:3 shape, cropped to fill. */
+    EQUAL,
+}
+
+/**
  * Every setting, as one value (decision 16): what the config backup
  * writes and reads. New fields always get a default, so an older backup
  * still imports. Nothing secret lives here.
@@ -44,6 +59,9 @@ data class Settings(
     /** Where you dragged it: 0 is the left (top) edge of the free area, 1 the right (bottom). */
     val jumpButtonX: Float = 1f,
     val jumpButtonY: Float = 1f,
+    /** Hide the status bar for a little more room (decision 26). The navigation bar stays. */
+    val fullScreen: Boolean = true,
+    val cardMedia: CardMediaShape = CardMediaShape.NATURAL,
 )
 
 /** Settings in settings.json, written whole on every change (it is tiny). */

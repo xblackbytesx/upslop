@@ -35,6 +35,8 @@ data class FeedState(
     val time: TimeRange = TimeRange.DAY,
     /** You follow nothing yet. */
     val followsNothing: Boolean = false,
+    /** Subscriptions Reddit couldn't load, left out of home this session (decision 4). */
+    val skipped: List<String> = emptyList(),
 )
 
 /**
@@ -82,8 +84,9 @@ class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
                 val more = filter(pager!!.next(PAGE))
                 if (gen != generation) return@launch
                 graph.posts.put(more)
+                remember(pager!!)
                 _state.update {
-                    it.copy(posts = (it.posts + more).distinctBy { p -> p.name }, loadingMore = false, end = pager?.exhausted == true)
+                    it.copy(posts = (it.posts + more).distinctBy { p -> p.name }, loadingMore = false, end = pager?.exhausted == true, skipped = skipped())
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -118,11 +121,12 @@ class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
                 val first = filter(fresh.next(PAGE))
                 if (gen != generation) return@launch
                 pager = fresh
+                remember(fresh)
                 graph.posts.put(first)
                 // Fresh votes and saves from Reddit replace anything shown locally.
                 graph.interactions.forget(first.map { it.name })
                 _state.update {
-                    it.copy(posts = first, loading = false, refreshing = false, end = fresh.exhausted, followsNothing = false)
+                    it.copy(posts = first, loading = false, refreshing = false, end = fresh.exhausted, followsNothing = false, skipped = skipped())
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -142,11 +146,23 @@ class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
                 }
                 else -> following.ensure()
             }
-            MergedFeed.paths(snapshot.subreddits.map { it.name })
+            val names = snapshot.subreddits.map { it.name }
+            val available = names.filterNot { it in graph.unavailable }
+            if (names.isNotEmpty() && available.isEmpty()) {
+                throw RedditException(404, "Reddit couldn't find any of the subreddits you follow.")
+            }
+            MergedFeed.paths(available)
         }
         is Feed.Sub -> listOf("/r/${feed.name}")
         is Feed.Multi -> listOf(feed.path)
     }
+
+    private fun remember(pager: MergedFeed) {
+        if (feed is Feed.Following) graph.unavailable += pager.skipped
+    }
+
+    private fun skipped(): List<String> =
+        if (feed is Feed.Following) graph.unavailable.sortedBy { it.lowercase() } else emptyList()
 
     private fun filter(posts: List<Post>): List<Post> =
         if (graph.settings.current.nsfw == NsfwMode.HIDE) posts.filterNot { it.over18 } else posts

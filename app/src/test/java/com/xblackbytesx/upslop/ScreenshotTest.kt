@@ -21,6 +21,7 @@ import coil3.SingletonImageLoader
 import coil3.request.allowHardware
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.xblackbytesx.upslop.data.Autoplay
+import com.xblackbytesx.upslop.data.CardMediaShape
 import com.xblackbytesx.upslop.data.StoredAccount
 import com.xblackbytesx.upslop.reddit.Wire
 import com.xblackbytesx.upslop.ui.UpSlopRoot
@@ -204,6 +205,32 @@ class ScreenshotTest {
         waitForText("A quiet lake at dawn")
         settleImages()
         shot("feed-black")
+    }
+
+    /** A subscription that is gone no longer empties home: it is skipped and named (decision 4). */
+    @Test fun goneSubscriptionIsSkipped() {
+        reddit = FakeReddit(gone = setOf("u_deleted_account", "bannedsub")) { server.url("/").toString().trimEnd('/') }
+        server.dispatcher = reddit
+        start(signedIn = true)
+        show()
+        waitForText("A quiet lake at dawn")
+        waitForText("Skipped 2 subreddits")
+        waitForText("r/bannedsub, u/deleted_account")
+        settleImages()
+        shot("feed-skipped")
+    }
+
+    /** Decision 25: the card picture presets, beside feed-light (Natural). */
+    @Test fun feedCardShapes() {
+        start(signedIn = true)
+        graph.settings.update { it.copy(cardMedia = CardMediaShape.CAPPED) }
+        show()
+        waitForText("A quiet lake at dawn")
+        settleImages()
+        shot("feed-capped")
+        graph.settings.update { it.copy(cardMedia = CardMediaShape.EQUAL) }
+        settleImages()
+        shot("feed-equal")
     }
 
     @Test fun feedsSheetAndSettings() {

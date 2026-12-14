@@ -18,6 +18,7 @@ import com.xblackbytesx.upslop.reddit.OAuth
 import com.xblackbytesx.upslop.ui.UpSlopRoot
 import com.xblackbytesx.upslop.ui.theme.LocalHapticsEnabled
 import com.xblackbytesx.upslop.ui.theme.UpSlopTheme
+import com.xblackbytesx.upslop.ui.common.applySystemBars
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -38,6 +39,9 @@ class MainActivity : ComponentActivity() {
                 if (playing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
+            // Full screen hides the status bar (decision 26). The viewer takes
+            // over while it is open and puts this back when it closes.
+            LaunchedEffect(settings.fullScreen) { window.applySystemBars(settings.fullScreen) }
             UpSlopTheme(settings.theme, settings.trueBlack) {
                 CompositionLocalProvider(LocalHapticsEnabled provides settings.haptics) {
                     UpSlopRoot(graph)

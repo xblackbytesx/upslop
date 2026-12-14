@@ -106,6 +106,61 @@ class ClientAndFeedTest {
         assertEquals(1, calls["/r/b"])
     }
 
+    /** Reddit fails a whole combined listing when one name in it is gone; [gone] names do that here. */
+    private fun fakeReddit(gone: Set<String>, calls: MutableList<String>): suspend (String, String?) -> Page<Post> = { path, _ ->
+        calls += path
+        val names = MergedFeed.namesOf(path)!!
+        if (names.any { it in gone }) throw RedditException(404, "Not found on Reddit.")
+        Page(names.map { n -> Parse.post(Wire.json.parseToJsonElement(Fixtures.post("p_$n", sub = n)).obj!!.obj("data")!!) }, null)
+    }
+
+    @Test fun `a gone subreddit is skipped and the rest of home still loads`() = runTest {
+        val names = (1..20).map { "sub$it" } + "u_deleted_account"
+        val calls = mutableListOf<String>()
+        val feed = MergedFeed(MergedFeed.paths(names.sorted()), Sort.NEW, fakeReddit(setOf("u_deleted_account", "sub7"), calls))
+        val posts = feed.next(50)
+        assertEquals(names.size - 2, posts.size)
+        assertEquals(setOf("u_deleted_account", "sub7"), feed.skipped.toSet())
+        // Halving finds each in about 2 * log2(names) requests, not one per subreddit:
+        // 2 bad among 21 is at most 1 + 2 * 2 * 5 = 21 (here 15).
+        assertTrue("${calls.size} calls", calls.size <= 21)
+    }
+
+    @Test fun `when every subreddit fails, home says so instead of showing nothing`() = runTest {
+        val feed = MergedFeed(listOf("/r/a+b"), Sort.HOT, fakeReddit(setOf("a", "b"), mutableListOf()))
+        try {
+            feed.next()
+            fail()
+        } catch (e: RedditException) {
+            assertEquals(404, e.status)
+        }
+    }
+
+    @Test fun `one missing subreddit or multireddit keeps Reddit's own answer`() = runTest {
+        for (path in listOf("/r/gone", "/user/bob/m/gone")) {
+            val feed = MergedFeed(listOf(path), Sort.HOT) { _, _ -> throw RedditException(404, "Not found on Reddit.") }
+            try {
+                feed.next()
+                fail(path)
+            } catch (e: RedditException) {
+                assertEquals("Not found on Reddit.", e.message)
+            }
+        }
+    }
+
+    @Test fun `rate limits and sign-in problems are never mistaken for a gone subreddit`() = runTest {
+        for (error in listOf(RedditException(429, "slow down"), SignInRequired("again"), RedditException(503, "down"))) {
+            val feed = MergedFeed(listOf("/r/a+b"), Sort.HOT) { _, _ -> throw error }
+            try {
+                feed.next()
+                fail(error.message)
+            } catch (e: RedditException) {
+                assertEquals(error.message, e.message)
+                assertTrue(feed.skipped.isEmpty())
+            }
+        }
+    }
+
     @Test fun `hot score rises with score and with time`() {
         assertTrue(MergedFeed.hot(100, 1_765_000_000) > MergedFeed.hot(10, 1_765_000_000))
         assertTrue(MergedFeed.hot(10, 1_765_045_000) > MergedFeed.hot(10, 1_765_000_000))

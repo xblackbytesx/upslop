@@ -18,7 +18,7 @@ subscriptions, no tracking, no algorithmic feed.
 |---|---|
 | `reddit/` | Pure Kotlin JVM. OAuth (`OAuth`, `ClientConfig`, `TokenApi`), the API client (`RedditClient`, `RedditApi`), models, JSON parsing and media resolution (`Parse`), the merged feed (`MergedFeed`). No Android imports. |
 | `app/.../data/` | `Auth` (account.json, sealed refresh token), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache`, `SettingsStore`, `ConfigBackup`. |
-| `app/.../media/` | `Playback`: the one ExoPlayer, its cache and ownership rules. |
+| `app/.../media/` | `Playback`: the one ExoPlayer, its cache, ownership rules and viewer speed. `SavePlan` (what saving means, DASH audio lookup, pure) and `Downloads` (fetch, join, write). |
 | `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
 | `app/.../ui/` | `Root` (Navigation 3 keys), `connect/`, `feed/` (feed screen, sheets), `post/` (cards, media, vote pill), `comments/`, `viewer/` (full-screen media, zoom), `markdown/`, `settings/`, `theme/`, `common/`. |
 | `docker/`, `Makefile` | The only supported build (decision 20). |
@@ -67,7 +67,18 @@ subscriptions, no tracking, no algorithmic feed.
    come later as separate, clearly named feeds (M4), never as the
    default. The subscription list is cached in `following.json`,
    refreshed when older than six hours or on pull to refresh; a failed
-   refresh keeps the last good copy.
+   refresh keeps the last good copy. Amended 2026-12-14 (owner report: home
+   showed "Not found on Reddit."): Reddit fails a whole `/r/a+b+c`
+   listing with 404 or 403 when one name in it is gone, private or
+   banned, and subscriptions to such subreddits or to deleted accounts'
+   profiles linger. A combined path that fails that way is split in
+   halves and retried until each bad name stands alone (about
+   2 * log2(n) extra requests per bad name); those are skipped, kept in
+   `AppGraph.unavailable` for the session so later loads don't pay again,
+   and named in a dismissable card at the top of home. Rate limits,
+   sign-in and server errors are never treated as a gone subreddit. Only
+   when every name fails does home show the error. A single subreddit or
+   a multireddit still shows Reddit's own answer.
 
 5. **Feeds and multireddits (2026-12-13).** The title of the home feed
    opens the feed sheet: your subreddits, your multireddits
@@ -110,7 +121,8 @@ subscriptions, no tracking, no algorithmic feed.
      (`network_security_config.xml`); no user CAs.
    - Permissions: `INTERNET` and `ACCESS_NETWORK_STATE` (metered check for
      autoplay). Media3's `WAKE_LOCK` is removed from the manifest; no
-     storage permission (backups go through the system file picker).
+     storage permission (backups go through the system file picker,
+     saved media through MediaStore or a folder you pick, 28).
    - `allowBackup=false` and the extraction rules exclude everything.
    - No WebView anywhere. Markdown is never rendered as HTML (19).
    - Signing out revokes the refresh token at Reddit, best effort.
@@ -160,7 +172,14 @@ subscriptions, no tracking, no algorithmic feed.
     screen. While a video plays or buffers toward playing, the window
     keeps the screen on (`FLAG_KEEP_SCREEN_ON`, no wake lock, so no
     permission); pausing, stopping or leaving clears it (2026-12-13: the
-    screen used to dim and sleep mid-video).
+    screen used to dim and sleep mid-video). Amended 2026-12-14 (owner
+    report: previews run muted, so opening one skipped its first
+    seconds): opening a video in the viewer while its card was playing it
+    muted starts it over, now with sound. A preview you were already
+    hearing (unmuted on the card, or "Start muted" off), a video without
+    sound and a gif continue where they were. The rule follows what you
+    heard at the tap, not the setting, so unmuting a card by hand counts
+    too. Decided once as the viewer opens.
 
 15. **Look (2026-12-13).** Own palette, no Material You: quiet neutrals
     so media carries the color. Orange means up and is the brand,
@@ -259,6 +278,65 @@ subscriptions, no tracking, no algorithmic feed.
     (Apache-2.0, MIT, BSD, OFL for fonts, GPL-3.0, LGPL); anything else is
     a new decision first.
 
+25. **Card picture shape (2026-12-14).** Owner request: cards of equal or
+    capped height, as a setting with sensible presets only. Only the
+    media is shaped, never the whole card: cutting a card would cut its
+    title or buttons, and a card without media can't grow to match
+    anyway. Presets (`CardMediaShape`): Natural (default, as decision 11:
+    4:5 to 2.4:1), Capped (tall media cropped to a square, wide media
+    unchanged, so no card fills the screen) and Equal (every picture,
+    video and gallery 4:3, so cards line up). Media is cropped from the
+    center to fill; gallery pages still fit whole inside the frame; link
+    previews keep their 1.4:1 floor except in Equal. The post page always
+    shows media at its natural shape, and the viewer shows all of it.
+    Free-form sizes were left out on purpose: a ratio scales with the
+    screen, a height in dp would not.
+
+26. **Full screen (2026-12-14).** Owner request, on by default: the status
+    bar is hidden for a little more room; the navigation bar stays, so
+    gestures and the home handle work as everywhere else. A swipe down
+    from the top shows the status bar for a moment
+    (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`). Top bars pad with
+    `safeDrawing` (`TopBarInsets`), which keeps the camera cutout clear
+    when the status bar is gone; with it shown nothing moves. The viewer
+    hides both bars while its controls are hidden and puts back the app's
+    choice when it closes (`applySystemBars`). A setting turns it off.
+
+27. **Playback speed (2026-12-14).** Owner request: tiered speeds from
+    very slow to very fast. Eight steps (`Playback.SPEEDS`): 0.25, 0.5,
+    0.75, 1, 1.25, 1.5, 2 and 3x. Below a quarter the picture stutters
+    and the sound is noise; above 3x speech can't be followed, so five a
+    side would only add steps nobody picks. The speed is a pill in the
+    viewer's video controls, beside the length; tapping it opens a row
+    of all steps just above, and picking one closes it. Both are part of
+    the chrome, so they hide and show with the other controls. The pill
+    is filled whenever the speed isn't 1x, so a changed speed is never a
+    surprise. Pitch stays natural (Media3's default). The speed belongs
+    to the viewer for the session: the next video you open plays at it
+    too; feed previews always play at 1x, and leaving the viewer puts
+    the player back to 1x. Not a saved setting: a slow or fast speed is
+    for one kind of clip, not a preference.
+
+28. **Save media to the phone (2026-12-14).** Owner request, moved up from
+    M3. A save button in the viewer's top bar (post media and comment
+    pictures) saves what is on screen: a picture at its full size, a
+    gallery's current item, a gif's mp4, a video. Reddit's own videos
+    keep the sound in a separate file: the audio is found in the DASH
+    playlist (highest bandwidth, https or relative only) and joined with
+    the mp4 fallback through `MediaExtractor`/`MediaMuxer`, copying
+    samples without re-encoding. Other mp4s (imgur, direct links) carry
+    their own sound and are saved as they are. Default folder
+    `Pictures/UpSlop` through MediaStore: no permission, and the gallery
+    lists it. Settings > Downloads can pick any folder through Android's
+    folder picker (a persisted grant on that folder only) and go back to
+    the default. The pick lives in `noBackupFilesDir`, outside settings
+    and config exports, because the grant belongs to this phone; if
+    access is lost, the save goes to the default and says so. Saves run
+    on the app scope (leaving the viewer doesn't cancel them), the
+    button spins meanwhile, and a short message says where the file went
+    or why it didn't. Names are `subreddit_postid` (plus `_n` in a
+    gallery); a name already taken gets Android's own suffix.
+
 ## Milestones
 
 - **M1 Read (built 2026-12-13, device-untested).** Connect with your own
@@ -270,7 +348,7 @@ subscriptions, no tracking, no algorithmic feed.
   with unread count; subscribe and unsubscribe; create and edit
   multireddits; saved and history lists; user profiles.
 - **M3 Media breadth.** Redgifs, Streamable, imgur albums, YouTube handoff,
-  save media to the phone, picture in picture.
+  picture in picture. (Saving media to the phone came early, decision 28.)
 - **M4 Find and filter.** Search; keyword, subreddit and flair filters;
   hide read posts; Reddit's home and popular feeds as opt-in extras.
 - **M5 Polish and release.** Baseline profile module, more than one

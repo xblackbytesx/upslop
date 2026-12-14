@@ -58,6 +58,7 @@ import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.xblackbytesx.upslop.data.CardMediaShape
 import com.xblackbytesx.upslop.data.NsfwMode
 import com.xblackbytesx.upslop.data.Settings
 import com.xblackbytesx.upslop.reddit.GalleryItem
@@ -78,6 +79,17 @@ fun videoKey(post: Post, index: Int = 0) = "${post.name}#$index"
 fun cardAspect(aspect: Float, fallback: Float = 16f / 9f): Float =
     (if (aspect > 0f) aspect else fallback).coerceIn(0.8f, 2.4f)
 
+/**
+ * The shape a card gives its media (decision 25): the natural shape within
+ * the card limits and at least [minAspect], or the chosen preset. Media
+ * fills its frame (cropped from the center); the viewer shows all of it.
+ */
+fun mediaAspect(natural: Float, shape: CardMediaShape, minAspect: Float): Float = when (shape) {
+    CardMediaShape.NATURAL -> natural.coerceAtLeast(minAspect)
+    CardMediaShape.CAPPED -> natural.coerceAtLeast(maxOf(minAspect, 1f))
+    CardMediaShape.EQUAL -> 4f / 3f
+}
+
 /** Whether a post's media starts hidden behind the veil (decision 13). */
 fun veiled(post: Post, s: Settings) = (post.over18 && s.nsfw == NsfwMode.BLUR) || (post.spoiler && s.blurSpoilers)
 
@@ -87,7 +99,14 @@ fun veiled(post: Post, s: Settings) = (post.over18 && s.nsfw == NsfwMode.BLUR) |
  * revealed by the first tap instead.
  */
 @Composable
-fun CardMedia(post: Post, settings: Settings, actions: PostActions, maxAspect: Float = 0.8f) {
+fun CardMedia(
+    post: Post,
+    settings: Settings,
+    actions: PostActions,
+    maxAspect: Float = 0.8f,
+    shape: CardMediaShape = settings.cardMedia,
+) {
+    fun aspect(natural: Float, min: Float = maxAspect) = mediaAspect(natural, shape, min)
     val media = post.media
     var revealed by rememberSaveable(post.name) { mutableStateOf(false) }
     val hidden = veiled(post, settings) && !revealed
@@ -103,15 +122,15 @@ fun CardMedia(post: Post, settings: Settings, actions: PostActions, maxAspect: F
     }
     when (media) {
         Media.None -> Unit
-        is Media.Image -> Frame(cardAspect(media.picture.aspect, 1f).coerceAtLeast(maxAspect), hidden, post, { onTap(0) }) {
+        is Media.Image -> Frame(aspect(cardAspect(media.picture.aspect, 1f)), hidden, post, { onTap(0) }) {
             RemoteImage(media.picture, widthPx, Modifier.fillMaxSize().sharedMedia(post, 0))
         }
-        is Media.Video -> Frame(cardAspect(media.video.aspect).coerceAtLeast(maxAspect), hidden, post, { onTap(0) }) {
+        is Media.Video -> Frame(aspect(cardAspect(media.video.aspect)), hidden, post, { onTap(0) }) {
             CardVideo(post, media.video, media.poster, widthPx, actions, hidden)
         }
         is Media.Gallery -> {
             val pager = rememberPagerState { media.items.size }
-            val aspect = cardAspect(media.items.first().aspect, 1f).coerceAtLeast(maxAspect)
+            val aspect = aspect(cardAspect(media.items.first().aspect, 1f))
             Frame(aspect, hidden, post, { onTap(pager.currentPage) }) {
                 HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, key = { media.items[it].id }) { page ->
                     GalleryPage(media.items[page], widthPx, Modifier.fillMaxSize().sharedMedia(post, page))
@@ -120,7 +139,7 @@ fun CardMedia(post: Post, settings: Settings, actions: PostActions, maxAspect: F
             }
         }
         is Media.Link -> if (media.picture != null) {
-            Frame(cardAspect(media.picture!!.aspect, 1.91f).coerceAtLeast(1.4f), hidden, post, { onTap(0) }) {
+            Frame(aspect(cardAspect(media.picture!!.aspect, 1.91f), min = 1.4f), hidden, post, { onTap(0) }) {
                 RemoteImage(media.picture!!, widthPx, Modifier.fillMaxSize())
                 Row(
                     Modifier.align(Alignment.BottomStart).padding(10.dp).clip(Shapes.pill)

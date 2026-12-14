@@ -42,6 +42,7 @@ import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.common.openInBrowser
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
+import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -55,6 +56,7 @@ fun LicensesScreen() {
         containerColor = Up.palette.background,
         topBar = {
             TopAppBar(
+                windowInsets = TopBarInsets,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Up.palette.background),
                 navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
                 title = { Text("Licenses", style = MaterialTheme.typography.titleLarge) },
@@ -119,6 +121,7 @@ fun LicenseTextScreen(licenseName: String) {
         containerColor = Up.palette.background,
         topBar = {
             TopAppBar(
+                windowInsets = TopBarInsets,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Up.palette.background),
                 navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
                 title = { Text(license.title, style = MaterialTheme.typography.titleMedium) },

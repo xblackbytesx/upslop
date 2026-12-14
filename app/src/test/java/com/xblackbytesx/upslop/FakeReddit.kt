@@ -27,7 +27,11 @@ object FakeCodec : SecretCodec {
  * merged hot page with every kind of card, a comment thread, votes.
  * Pictures are gradients drawn here, served by the same server.
  */
-class FakeReddit(private val base: () -> String) : Dispatcher() {
+class FakeReddit(
+    /** Subscriptions that are gone: like Reddit, any combined listing naming one answers 404. */
+    private val gone: Set<String> = emptySet(),
+    private val base: () -> String,
+) : Dispatcher() {
     val votes = CopyOnWriteArrayList<String>()
     val paths = CopyOnWriteArrayList<String>()
 
@@ -42,6 +46,8 @@ class FakeReddit(private val base: () -> String) : Dispatcher() {
                 """[{"kind":"LabeledMulti","data":{"name":"cozy","display_name":"Cozy","path":"/user/tester/m/cozy/","subreddits":[{"name":"aww"},{"name":"pics"}],"icon_url":""}}]""",
             )
             path.startsWith("/img/") -> image(path.removePrefix("/img/").removeSuffix(".png"))
+            path.startsWith("/r/") && path.removePrefix("/r/").substringBefore('/').split('+').any { it in gone } ->
+                MockResponse.Builder().code(404).body("""{"message":"Not Found","error":404}""").build()
             path.startsWith("/r/") || path.startsWith("/user/") -> json(feed())
             path.startsWith("/comments/") -> json(comments())
             path == "/api/vote" || path == "/api/save" || path == "/api/unsave" -> {
@@ -64,7 +70,9 @@ class FakeReddit(private val base: () -> String) : Dispatcher() {
     private fun subs(): String {
         fun sub(name: String, title: String) =
             """{"kind":"t5","data":{"display_name":"$name","title":"$title","subscribers":1000,"over18":false,"subreddit_type":"public","community_icon":"","icon_img":""}}"""
-        return """{"kind":"Listing","data":{"after":null,"children":[${sub("pics", "Pictures")},${sub("aww", "Aww")},${sub("AskReddit", "Ask")},${sub("Android", "Android")}]}}"""
+        val all = listOf(sub("pics", "Pictures"), sub("aww", "Aww"), sub("AskReddit", "Ask"), sub("Android", "Android")) +
+            gone.map { sub(it, it) }
+        return """{"kind":"Listing","data":{"after":null,"children":[${all.joinToString(",")}]}}"""
     }
 
     private fun post(id: String, sub: String, title: String, extra: String, score: Int = 1234, comments: Int = 87, nsfw: Boolean = false, self: String = "") =

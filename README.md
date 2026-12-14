@@ -14,7 +14,11 @@ Your subscriptions, beautifully, and nothing else.
 - **Cards** with media on top: pictures, galleries and video play inside
   the app, Reddit video and gifs inline in the feed.
 - **Full-screen viewer** with pinch and double-tap zoom, gallery paging,
-  video controls and drag to dismiss.
+  video controls with playback speed (0.25x to 3x) and drag to dismiss.
+- **Save to your phone**: pictures, gifs and videos (with their sound), to
+  Pictures/UpSlop or a folder you choose. No storage permission.
+- **Full screen** by default, and card pictures at their natural shape,
+  capped at square, or all the same.
 - **Comments** with Markdown, spoilers, colored thread rails and tap to fold;
   pictures, gifs and emotes in the text; save a comment; a next-thread
   button you can drag anywhere.

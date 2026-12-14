@@ -8,8 +8,10 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -17,6 +19,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,11 +38,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -70,6 +75,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -88,6 +95,8 @@ import coil3.memory.MemoryCache
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.media.Playback
+import com.xblackbytesx.upslop.media.SavePlan
 import com.xblackbytesx.upslop.reddit.ImageRef
 import com.xblackbytesx.upslop.reddit.Media
 import com.xblackbytesx.upslop.reddit.Picture
@@ -95,6 +104,7 @@ import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.VideoRef
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.common.Format
+import com.xblackbytesx.upslop.ui.common.applySystemBars
 import com.xblackbytesx.upslop.ui.common.openInBrowser
 import com.xblackbytesx.upslop.ui.post.CommentsChip
 import com.xblackbytesx.upslop.ui.post.SaveButton
@@ -170,7 +180,8 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
     val scope = rememberCoroutineScope()
     val drag = remember { Animatable(0f) }
     var armed by remember { mutableStateOf(false) }
-    SystemBars(chrome)
+    val fullScreen = graph.settings.settings.collectAsStateWithLifecycle().value.fullScreen
+    SystemBars(chrome, fullScreen)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -229,7 +240,7 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
                 if (post != null) {
                     Chrome(graph, post, items, pager.currentPage, close)
                 } else {
-                    PictureChrome(items[pager.currentPage].picture?.source?.url, close)
+                    PictureChrome(graph, items[pager.currentPage].picture?.source?.url, close)
                 }
             }
         }
@@ -269,8 +280,10 @@ private fun ImagePage(post: Post?, page: Int, item: ViewerItem, picture: Picture
 private fun Modifier.aspectRatioSafe(aspect: Float) = aspectRatio(aspect, matchHeightConstraintsFirst = aspect < 0.6f)
 
 /**
- * A video page. It claims the shared player for this video; when the card
- * was already playing it, playback just continues, now with sound.
+ * A video page. It claims the shared player for this video. When the card
+ * was already playing it (decision 14): a muted preview of a video with
+ * sound starts over, so the first seconds aren't missed; one you were
+ * already hearing, a silent video or a gif just continues.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -278,8 +291,21 @@ private fun VideoPage(graph: AppGraph, post: Post, page: Int, item: ViewerItem, 
     val playback = graph.playback
     val video = item.video!!
     val key = videoKey(post, page)
+    // Decided once, as the viewer opens: the preview's state at the tap.
+    val startOver = remember(key) {
+        playback.currentKey == key && playback.muted && video.hasAudio && !video.isGif
+    }
+    var claimed by remember(key) { mutableStateOf(false) }
     LaunchedEffect(active) {
-        if (active) playback.claim(OWNER, key, video, muted = video.isGif || !video.hasAudio)
+        if (active) {
+            playback.claim(
+                OWNER, key, video,
+                muted = video.isGif || !video.hasAudio,
+                fromStart = startOver && !claimed,
+                speed = playback.viewerSpeed,
+            )
+            claimed = true
+        }
     }
     Box(
         Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
@@ -326,6 +352,10 @@ private fun Chrome(graph: AppGraph, post: Post, items: List<ViewerItem>, page: I
             IconButton(onClick = close) { Icon(Icons.Rounded.Close, "Close", tint = Color.White) }
             Text("r/${post.subreddit}", style = MaterialTheme.typography.titleSmall, color = Color.White, modifier = Modifier.weight(1f))
             if (items.size > 1) Text("${page + 1} / ${items.size}", style = MaterialTheme.typography.labelLarge, color = Color.White)
+            val plan = remember(post, page) {
+                item?.let { SavePlan.of(it.picture, it.video, SavePlan.name(post.subreddit, post.id, page, items.size)) }
+            }
+            if (plan != null) DownloadButton(graph, "${post.name}#$page", plan)
             IconButton(onClick = { openInBrowser(context, (post.media as? Media.Link)?.url ?: post.url) }) {
                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Open in browser", tint = Color.White)
             }
@@ -350,9 +380,9 @@ private fun Chrome(graph: AppGraph, post: Post, items: List<ViewerItem>, page: I
     }
 }
 
-/** The comment picture's chrome: close, and the original in your browser. */
+/** The comment picture's chrome: close, save, and the original in your browser. */
 @Composable
-private fun PictureChrome(url: String?, close: () -> Unit) {
+private fun PictureChrome(graph: AppGraph, url: String?, close: () -> Unit) {
     val context = LocalContext.current
     Row(
         Modifier.fillMaxWidth()
@@ -364,6 +394,7 @@ private fun PictureChrome(url: String?, close: () -> Unit) {
         IconButton(onClick = close) { Icon(Icons.Rounded.Close, "Close", tint = Color.White) }
         Spacer(Modifier.weight(1f))
         if (url != null) {
+            DownloadButton(graph, url, SavePlan.Single(url, video = false, SavePlan.name(null, null, 0, 1, url)))
             IconButton(onClick = { openInBrowser(context, url) }) {
                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Open in browser", tint = Color.White)
             }
@@ -382,6 +413,14 @@ private fun VideoControls(graph: AppGraph, video: VideoRef) {
     val duration = progress.durationMs.takeIf { it > 0 } ?: (video.durationSec * 1000L)
     var scrub by remember { mutableFloatStateOf(-1f) }
     val fraction = if (scrub >= 0f) scrub else if (duration > 0) progress.currentPositionMs.toFloat() / duration else 0f
+    var speeds by rememberSaveable { mutableStateOf(false) }
+    AnimatedVisibility(speeds, enter = fadeIn(tween(160)) + expandVertically(), exit = fadeOut(tween(120)) + shrinkVertically()) {
+        SpeedPicker(playback.viewerSpeed) { v ->
+            haptics.tick()
+            playback.changeViewerSpeed(v)
+            speeds = false
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = {
             haptics.tick()
@@ -413,6 +452,11 @@ private fun VideoControls(graph: AppGraph, video: VideoRef) {
         }
         Spacer(Modifier.width(10.dp))
         Text(Format.duration(duration / 1000), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+        Spacer(Modifier.width(6.dp))
+        SpeedButton(playback.viewerSpeed, open = speeds) {
+            haptics.tick()
+            speeds = !speeds
+        }
         if (video.hasAudio && !video.isGif) {
             IconButton(onClick = {
                 haptics.tick()
@@ -428,9 +472,76 @@ private fun VideoControls(graph: AppGraph, video: VideoRef) {
     }
 }
 
-/** Light bar icons on black while the viewer is open; bars hide with the chrome. */
+/** Saves what is on screen (decision 28); a spinner while it is saving. */
 @Composable
-private fun SystemBars(visible: Boolean) {
+private fun DownloadButton(graph: AppGraph, key: String, plan: SavePlan) {
+    val haptics = rememberHaptics()
+    val busy = key in graph.downloads.busy
+    IconButton(
+        onClick = {
+            haptics.tick()
+            graph.downloads.save(key, plan)
+        },
+        enabled = !busy,
+    ) {
+        if (busy) {
+            CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+        } else {
+            Icon(Icons.Rounded.Download, "Save to phone", tint = Color.White)
+        }
+    }
+}
+
+/** The current speed as a small pill; filled when it isn't 1x, so a changed speed is never a surprise. */
+@Composable
+private fun SpeedButton(speed: Float, open: Boolean, onClick: () -> Unit) {
+    val changed = speed != 1f
+    Box(
+        Modifier.height(48.dp).clip(Shapes.pill).clickable(onClickLabel = "Playback speed", onClick = onClick).padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            Playback.speedLabel(speed),
+            style = MaterialTheme.typography.labelLarge,
+            color = if (changed) Color.Black else Color.White,
+            modifier = Modifier
+                .clip(Shapes.pill)
+                .background(if (changed) Color.White else Color.White.copy(alpha = if (open) 0.3f else 0.15f))
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .semantics { contentDescription = "Playback speed ${Playback.speedLabel(speed)}" },
+        )
+    }
+}
+
+/** Every speed in one row, the current one filled (decision 27). */
+@Composable
+private fun SpeedPicker(current: Float, onPick: (Float) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        for (v in Playback.SPEEDS) {
+            val on = v == current
+            Text(
+                Playback.speedLabel(v),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (on) Color.Black else Color.White,
+                modifier = Modifier
+                    .clip(Shapes.pill)
+                    .background(if (on) Color.White else Color.White.copy(alpha = 0.15f))
+                    .clickable { onPick(v) }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Light bar icons on black while the viewer is open; bars hide with the
+ * chrome. Closing puts back the app's own choice (decision 26).
+ */
+@Composable
+private fun SystemBars(visible: Boolean, fullScreen: Boolean) {
     val view = LocalView.current
     val window = (view.context as? Activity)?.window ?: return
     val controller = remember(window, view) { WindowCompat.getInsetsController(window, view) }
@@ -439,14 +550,13 @@ private fun SystemBars(visible: Boolean) {
         val lightNav = controller.isAppearanceLightNavigationBars
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
-        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         onDispose {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            window.applySystemBars(fullScreen)
             controller.isAppearanceLightStatusBars = light
             controller.isAppearanceLightNavigationBars = lightNav
         }
     }
-    LaunchedEffect(visible) {
-        if (visible) controller.show(WindowInsetsCompat.Type.systemBars()) else controller.hide(WindowInsetsCompat.Type.systemBars())
+    LaunchedEffect(visible, fullScreen) {
+        window.applySystemBars(fullScreen, immersive = !visible)
     }
 }

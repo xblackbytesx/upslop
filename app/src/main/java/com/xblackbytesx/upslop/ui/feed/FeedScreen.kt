@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,10 +74,12 @@ import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.Sort
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.SettingsKey
+import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import com.xblackbytesx.upslop.ui.post.PostCard
 import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.post.veiled
 import com.xblackbytesx.upslop.ui.post.videoKey
+import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -124,6 +129,7 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                windowInsets = TopBarInsets,
                 scrollBehavior = bar,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Up.palette.background,
@@ -181,6 +187,11 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                     ) {
+                        if (state.skipped.isNotEmpty()) {
+                            item(key = "skipped", contentType = "skipped") {
+                                SkippedNotice(state.skipped, Modifier.animateItem())
+                            }
+                        }
                         items(state.posts, key = { it.name }, contentType = { kindOf(it) }) { post ->
                             PostCard(post, settings, actions, showSub = shown !is Feed.Sub, modifier = Modifier.animateItem())
                         }
@@ -339,4 +350,42 @@ fun timeLabel(t: com.xblackbytesx.upslop.reddit.TimeRange) = when (t) {
     com.xblackbytesx.upslop.reddit.TimeRange.MONTH -> "This month"
     com.xblackbytesx.upslop.reddit.TimeRange.YEAR -> "This year"
     com.xblackbytesx.upslop.reddit.TimeRange.ALL -> "All time"
+}
+
+/**
+ * Subscriptions Reddit couldn't load, left out of home (decision 4). Shown
+ * until dismissed; they stay out until the app restarts.
+ */
+@Composable
+private fun SkippedNotice(names: List<String>, modifier: Modifier = Modifier) {
+    var dismissed by rememberSaveable(names) { mutableStateOf(false) }
+    if (dismissed) return
+    val p = Up.palette
+    Row(
+        modifier
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .fillMaxWidth()
+            .clip(Shapes.card)
+            .background(p.card)
+            .padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                if (names.size == 1) "Skipped 1 subreddit Reddit couldn't load" else "Skipped ${names.size} subreddits Reddit couldn't load",
+                style = MaterialTheme.typography.titleSmall,
+                color = p.ink,
+            )
+            Text(
+                names.joinToString(", ") { if (it.startsWith("u_")) "u/" + it.removePrefix("u_") else "r/$it" },
+                style = MaterialTheme.typography.bodySmall,
+                color = p.ink,
+            )
+            Text(
+                "They may be banned, private or deleted. Unsubscribe on Reddit to stop seeing this.",
+                style = MaterialTheme.typography.bodySmall,
+                color = p.inkMuted,
+            )
+        }
+        IconButton(onClick = { dismissed = true }) { Icon(Icons.Rounded.Close, "Dismiss") }
+    }
 }

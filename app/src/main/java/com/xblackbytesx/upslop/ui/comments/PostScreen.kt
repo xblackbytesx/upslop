@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.data.CardMediaShape
 import com.xblackbytesx.upslop.reddit.CommentSort
 import com.xblackbytesx.upslop.reddit.Media
 import com.xblackbytesx.upslop.reddit.Post
@@ -90,6 +91,7 @@ import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import com.xblackbytesx.upslop.ui.common.TopBarInsets
 
 /**
  * A post with its comments (decision 19). Tap a comment to fold its
@@ -135,6 +137,7 @@ fun PostScreen(graph: AppGraph, postId: String) {
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 TopAppBar(
+                    windowInsets = TopBarInsets,
                     scrollBehavior = bar,
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Up.palette.background, scrolledContainerColor = Up.palette.card),
                     navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
@@ -230,7 +233,7 @@ private fun PostHeader(post: Post, blocks: List<MdBlock>, settings: com.xblackby
     val p = Up.palette
     Column(Modifier.fillMaxWidth().background(p.card).padding(bottom = 4.dp)) {
         if (post.media !is Media.None && !(post.media is Media.Link && (post.media as Media.Link).picture == null)) {
-            Box(Modifier.padding(8.dp)) { CardMedia(post, settings, actions, maxAspect = 0.62f) }
+            Box(Modifier.padding(8.dp)) { CardMedia(post, settings, actions, maxAspect = 0.62f, shape = CardMediaShape.NATURAL) }
         }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             MetaLine(post, showSub = true, actions)

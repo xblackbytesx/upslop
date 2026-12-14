@@ -3,6 +3,7 @@
 
 package com.xblackbytesx.upslop.ui.settings
 
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -56,6 +57,7 @@ import com.xblackbytesx.upslop.BuildConfig
 import com.xblackbytesx.upslop.Legal
 import com.xblackbytesx.upslop.data.AuthState
 import com.xblackbytesx.upslop.data.Autoplay
+import com.xblackbytesx.upslop.data.CardMediaShape
 import com.xblackbytesx.upslop.data.ConfigBackup
 import com.xblackbytesx.upslop.data.NsfwMode
 import com.xblackbytesx.upslop.data.Settings
@@ -66,6 +68,7 @@ import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.ThemeMode
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +103,12 @@ fun SettingsScreen(graph: AppGraph) {
             snackbar.showSnackbar(if (ok) "Config saved." else "Couldn't write that file.")
         }
     }
+    val downloadFolder by graph.downloads.folder.collectAsStateWithLifecycle()
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) runCatching { graph.downloads.choose(uri) }.onFailure {
+            Toast.makeText(context, "UpSlop can't save to that folder.", Toast.LENGTH_SHORT).show()
+        }
+    }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -121,6 +130,7 @@ fun SettingsScreen(graph: AppGraph) {
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                windowInsets = TopBarInsets,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Up.palette.background),
                 navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
                 title = { Text("Settings", style = MaterialTheme.typography.titleLarge) },
@@ -136,6 +146,24 @@ fun SettingsScreen(graph: AppGraph) {
                 Label("Theme")
                 Segments(ThemeMode.entries, s.theme, { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } }) { v -> set { it.copy(theme = v) } }
                 Toggle("True black", "Pure black in dark mode, for OLED screens.", s.trueBlack) { v -> set { it.copy(trueBlack = v) } }
+                Toggle("Full screen", "Hide the status bar for a little more room. Swipe down from the top to see it.", s.fullScreen) { v -> set { it.copy(fullScreen = v) } }
+                Label("Card pictures")
+                Segments(CardMediaShape.entries, s.cardMedia, {
+                    when (it) {
+                        CardMediaShape.NATURAL -> "Natural"
+                        CardMediaShape.CAPPED -> "Capped"
+                        CardMediaShape.EQUAL -> "Equal"
+                    }
+                }) { v -> set { it.copy(cardMedia = v) } }
+                Text(
+                    when (s.cardMedia) {
+                        CardMediaShape.NATURAL -> "Each picture at its own shape, from tall to panorama."
+                        CardMediaShape.CAPPED -> "Tall pictures are cropped to a square, so no card fills the screen."
+                        CardMediaShape.EQUAL -> "Every picture the same shape, cropped to fill. Tap to see all of it."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
                 Toggle("Haptics", "Feel votes, saves and gestures land.", s.haptics) { v -> graph.settings.update { it.copy(haptics = v) } }
             }
             Section("Media") {
@@ -149,6 +177,23 @@ fun SettingsScreen(graph: AppGraph) {
                 }) { v -> set { it.copy(autoplay = v) } }
                 Toggle("Start muted", "Feed videos play without sound until you unmute.", s.startMuted) { v -> set { it.copy(startMuted = v) } }
                 Toggle("Data saver", "Smaller pictures, video up to 720p.", s.dataSaver) { v -> set { it.copy(dataSaver = v) } }
+            }
+            Section("Downloads") {
+                Label("Save to")
+                Text(
+                    graph.downloads.folderName(downloadFolder) + if (downloadFolder == null) " (default)" else "",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Up.palette.ink,
+                )
+                Text(
+                    "The save button in the full-screen viewer puts pictures, gifs and videos here. Videos keep their sound.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { folderPicker.launch(null) }) { Text("Choose folder") }
+                    if (downloadFolder != null) TextButton(onClick = { graph.downloads.useDefault() }) { Text("Use default") }
+                }
             }
             Section("Content") {
                 Label("NSFW posts")
