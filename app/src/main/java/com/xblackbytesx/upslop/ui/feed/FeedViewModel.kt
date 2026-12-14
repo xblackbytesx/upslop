@@ -6,6 +6,7 @@ package com.xblackbytesx.upslop.ui.feed
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.data.ContentCache
 import com.xblackbytesx.upslop.data.NsfwMode
 import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.MergedFeed
@@ -24,7 +25,7 @@ import kotlinx.coroutines.launch
 
 data class FeedState(
     val posts: List<Post> = emptyList(),
-    /** The first page, or a new sort, is loading. */
+    /** Nothing to show yet: no cached posts, the first page is on its way. */
     val loading: Boolean = true,
     /** Pull to refresh in progress; the old posts stay until the new ones are in. */
     val refreshing: Boolean = false,
@@ -35,26 +36,47 @@ data class FeedState(
     val time: TimeRange = TimeRange.DAY,
     /** You follow nothing yet. */
     val followsNothing: Boolean = false,
-    /** Subscriptions Reddit couldn't load, left out of home this session (decision 4). */
+    /** Subscriptions Reddit couldn't load, left out of home for now (decision 4). */
     val skipped: List<String> = emptyList(),
+    /** Fresher posts arrived while you were reading further down (decision 29). */
+    val newPosts: Boolean = false,
+    /** A one-off message for the snackbar, such as a background refresh that failed. */
+    val notice: String? = null,
+    /** Bumped when the list is replaced while you're at the top, so the screen stays at the top. */
+    val replaced: Int = 0,
 )
 
 /**
- * One feed's posts, page by page (decision 4). Every feed, your merged
- * subscriptions included, goes through [MergedFeed]; a subreddit or a
- * multireddit is just one path. A failed refresh keeps the posts you had.
+ * One feed's posts, page by page (decisions 4 and 29). Opening a feed
+ * shows what the cache has at once; when that's older than
+ * [ContentCache.FRESH_MS] the first page is fetched in the background.
+ * At the top of the list the fresh page takes its place; further down it
+ * waits behind a "New posts" pill, so the list never moves under your
+ * finger. A failed fetch keeps what is shown.
  */
-class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
+class FeedViewModel(
+    private val graph: AppGraph,
+    val feed: Feed,
+    private val clock: () -> Long = System::currentTimeMillis,
+) : ViewModel() {
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<FeedState> = _state.asStateFlow()
 
     private var pager: MergedFeed? = null
+    /** The fresh first page, held while you read the cached list further down. */
+    private var pending: List<Post>? = null
     private var job: Job? = null
+    private var moreJob: Job? = null
+    private var atTop = true
     /** Bumped on every reset, so a page that arrives after a sort change is dropped. */
     private var generation = 0
 
+    /** Home only: your subscriptions as last fetched, and their icons by lowercase name. */
+    private var subscriptions: List<String> = emptyList()
+    private var icons: Map<String, String?> = emptyMap()
+
     init {
-        reset(refreshing = false)
+        open(clear = false)
     }
 
     private fun initialState(): FeedState {
@@ -66,28 +88,63 @@ class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
     /** The sorts this feed offers: a merged feed cannot rank rising or controversial across listings. */
     val sorts: List<Sort> get() = if (feed is Feed.Following) MergedFeed.SORTS else Sort.entries
 
-    fun refresh() = reset(refreshing = true)
+    /** Pull to refresh: always asks Reddit, and the answer replaces the list. */
+    fun refresh() {
+        val gen = restart()
+        _state.update { it.copy(refreshing = true, error = null, newPosts = false) }
+        job = viewModelScope.launch { first(gen, background = false, refreshList = true) }
+    }
 
     fun setSort(sort: Sort, time: TimeRange) {
         if (sort == _state.value.sort && (time == _state.value.time || !sort.timed)) return
         _state.update { it.copy(sort = sort, time = time) }
-        reset(refreshing = false, clear = true)
+        open(clear = true)
     }
+
+    /** The screen says whether its list is at the top; only then may fresh posts replace it. */
+    fun setAtTop(top: Boolean) {
+        atTop = top
+    }
+
+    /** The "New posts" pill: the fresh page on top, then what you had, without repeats. */
+    fun showNew() {
+        val fresh = pending ?: return
+        pending = null
+        val names = fresh.mapTo(HashSet()) { it.name }
+        _state.update { it.copy(posts = fresh + it.posts.filterNot { p -> p.name in names }, newPosts = false, replaced = it.replaced + 1) }
+        save()
+    }
+
+    fun noticeShown() = _state.update { it.copy(notice = null) }
 
     fun loadMore() {
         val s = _state.value
-        if (s.loading || s.loadingMore || s.refreshing || s.end || pager == null) return
+        if (s.loading || s.loadingMore || s.refreshing || s.end) return
         _state.update { it.copy(loadingMore = true, error = null) }
         val gen = generation
-        job = viewModelScope.launch {
+        val revalidating = job
+        moreJob = viewModelScope.launch {
             try {
-                val more = filter(pager!!.next(PAGE))
+                // A background refresh on its way brings the pager; wait for it rather than race it.
+                revalidating?.join()
+                if (gen != generation) return@launch
+                val p = pager ?: newPager(refreshList = false)?.also { fresh ->
+                    // Cached posts are on screen and Reddit wasn't asked yet: continue after them.
+                    fresh.skip(_state.value.posts.map { it.name })
+                    pager = fresh
+                }
+                if (p == null) {
+                    _state.update { it.copy(loadingMore = false, end = true) }
+                    return@launch
+                }
+                val more = withIcons(filter(p.next(PAGE)))
                 if (gen != generation) return@launch
                 graph.posts.put(more)
-                remember(pager!!)
+                remember(p)
                 _state.update {
-                    it.copy(posts = (it.posts + more).distinctBy { p -> p.name }, loadingMore = false, end = pager?.exhausted == true, skipped = skipped())
+                    it.copy(posts = (it.posts + more).distinctBy { x -> x.name }, loadingMore = false, end = p.exhausted, skipped = skipped())
                 }
+                save()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -96,73 +153,147 @@ class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
         }
     }
 
-    private fun reset(refreshing: Boolean, clear: Boolean = false) {
-        job?.cancel()
-        val gen = ++generation
+    override fun onCleared() {
+        // Your votes and saves since the last write go with the copy.
+        save()
+    }
+
+    /** Opens the feed for the current sort: the cache first, Reddit when it's not fresh. */
+    private fun open(clear: Boolean) {
+        val gen = restart()
         _state.update {
             it.copy(
                 posts = if (clear) emptyList() else it.posts,
-                loading = !refreshing,
-                refreshing = refreshing,
+                loading = true,
+                refreshing = false,
                 loadingMore = false,
                 end = false,
                 error = null,
+                newPosts = false,
             )
         }
         job = viewModelScope.launch {
-            try {
-                val paths = paths(refreshList = refreshing)
-                if (paths.isEmpty()) {
-                    _state.update { it.copy(posts = emptyList(), loading = false, refreshing = false, end = true, followsNothing = true) }
-                    return@launch
-                }
-                val s = _state.value
-                val fresh = MergedFeed(paths, s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
-                val first = filter(fresh.next(PAGE))
-                if (gen != generation) return@launch
-                pager = fresh
-                remember(fresh)
-                graph.posts.put(first)
-                // Fresh votes and saves from Reddit replace anything shown locally.
-                graph.interactions.forget(first.map { it.name })
+            val s = _state.value
+            val cached = graph.content.feed(feed, s.sort, s.time)
+            if (gen != generation) return@launch
+            val posts = cached?.posts?.let(::filter).orEmpty()
+            if (cached == null || posts.isEmpty()) {
+                first(gen, background = false, refreshList = false)
+                return@launch
+            }
+            graph.posts.put(posts)
+            if (feed is Feed.Following) subscriptions = graph.following.snapshot.value.subreddits.map { it.name }
+            _state.update { it.copy(posts = posts, loading = false, followsNothing = false, skipped = skipped(), replaced = it.replaced + 1) }
+            if (clock() - cached.savedAt >= ContentCache.FRESH_MS) first(gen, background = true, refreshList = false)
+        }
+    }
+
+    private fun restart(): Int {
+        job?.cancel()
+        moreJob?.cancel()
+        pager = null
+        pending = null
+        return ++generation
+    }
+
+    /**
+     * Fetches the first page. In the [background] (cached posts showing)
+     * it replaces the list only while you're at the top; otherwise it is
+     * held for the pill. Failing in the background keeps the list and says
+     * so once.
+     */
+    private suspend fun first(gen: Int, background: Boolean, refreshList: Boolean) {
+        try {
+            val fresh = newPager(refreshList)
+            if (gen != generation) return
+            if (fresh == null) {
+                _state.update { it.copy(posts = emptyList(), loading = false, refreshing = false, end = true, followsNothing = true) }
+                return
+            }
+            val first = withIcons(filter(fresh.next(PAGE)))
+            if (gen != generation) return
+            remember(fresh)
+            graph.posts.put(first)
+            // Fresh votes and saves from Reddit replace anything shown locally.
+            graph.interactions.forget(first.map { it.name })
+            val shown = _state.value.posts
+            pager = fresh
+            if (background && !atTop && shown.isNotEmpty()) {
+                val names = shown.mapTo(HashSet()) { it.name }
+                pending = first
+                // Loading more under the cached list continues from Reddit, past what's already there.
+                fresh.skip(names)
+                _state.update { it.copy(newPosts = first.any { p -> p.name !in names }, skipped = skipped()) }
+            } else {
+                pending = null
                 _state.update {
-                    it.copy(posts = first, loading = false, refreshing = false, end = fresh.exhausted, followsNothing = false, skipped = skipped())
+                    it.copy(
+                        posts = first, loading = false, refreshing = false, end = fresh.exhausted,
+                        followsNothing = false, skipped = skipped(), newPosts = false, replaced = it.replaced + 1,
+                    )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (gen == generation) _state.update { it.copy(loading = false, refreshing = false, error = message(e)) }
+                save()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (gen != generation) return
+            if (_state.value.posts.isNotEmpty()) {
+                _state.update { it.copy(loading = false, refreshing = false, notice = "Couldn't refresh: " + message(e)) }
+            } else {
+                _state.update { it.copy(loading = false, refreshing = false, error = message(e)) }
             }
         }
     }
 
-    private suspend fun paths(refreshList: Boolean): List<String> = when (feed) {
-        is Feed.Following -> {
-            val following = graph.following
-            val snapshot = when {
-                refreshList || following.isStale -> runCatching { following.refresh() }.getOrElse {
-                    // Last good copy: keep the list we had, unless we never had one.
-                    if (following.snapshot.value.fetchedAt == 0L) throw it else following.snapshot.value
+    /** The pager for this feed, or null when you follow nothing. */
+    private suspend fun newPager(refreshList: Boolean): MergedFeed? {
+        val s = _state.value
+        return when (feed) {
+            is Feed.Following -> {
+                val following = graph.following
+                val snapshot = if (following.snapshot.value.fetchedAt == 0L) {
+                    // Never fetched: nothing to go on, so this one wait is needed.
+                    following.refresh()
+                } else {
+                    // Refreshed beside the posts, never in front of them (decision 29): changes show on the next load.
+                    // A failure there keeps the last good copy; the app scope logs it.
+                    if (refreshList || following.isStale) graph.scope.launch { following.refresh() }
+                    following.snapshot.value
                 }
-                else -> following.ensure()
+                val names = snapshot.subreddits.map { it.name }
+                subscriptions = names
+                icons = snapshot.subreddits.associate { it.name.lowercase() to it.iconUrl }
+                if (names.isEmpty()) return null
+                val skip = graph.unavailable.current(names)
+                val available = names.filterNot { it in skip }
+                if (available.isEmpty()) throw RedditException(404, "Reddit couldn't find any of the subreddits you follow.")
+                MergedFeed(MergedFeed.paths(available), s.sort) { path, after ->
+                    graph.api.posts(path, s.sort, s.time, after, limit = HOME_LIMIT, detail = false)
+                }
             }
-            val names = snapshot.subreddits.map { it.name }
-            val available = names.filterNot { it in graph.unavailable }
-            if (names.isNotEmpty() && available.isEmpty()) {
-                throw RedditException(404, "Reddit couldn't find any of the subreddits you follow.")
-            }
-            MergedFeed.paths(available)
+            is Feed.Sub -> MergedFeed(listOf("/r/${feed.name}"), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
+            is Feed.Multi -> MergedFeed(listOf(feed.path), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
         }
-        is Feed.Sub -> listOf("/r/${feed.name}")
-        is Feed.Multi -> listOf(feed.path)
+    }
+
+    /** Home asks without sr_detail; the icons come from your subscription list. */
+    private fun withIcons(posts: List<Post>): List<Post> =
+        if (feed !is Feed.Following) posts else posts.map { p -> if (p.subredditIcon != null) p else p.copy(subredditIcon = icons[p.subreddit.lowercase()]) }
+
+    private fun save() {
+        val s = _state.value
+        if (s.posts.isEmpty()) return
+        val posts = graph.interactions.applied(s.posts.take(ContentCache.MAX_POSTS))
+        graph.scope.launch { graph.content.putFeed(feed, s.sort, s.time, posts) }
     }
 
     private fun remember(pager: MergedFeed) {
-        if (feed is Feed.Following) graph.unavailable += pager.skipped
+        if (feed is Feed.Following) graph.unavailable.add(pager.skipped, subscriptions)
     }
 
     private fun skipped(): List<String> =
-        if (feed is Feed.Following) graph.unavailable.sortedBy { it.lowercase() } else emptyList()
+        if (feed is Feed.Following) graph.unavailable.current(subscriptions).sortedBy { it.lowercase() } else emptyList()
 
     private fun filter(posts: List<Post>): List<Post> =
         if (graph.settings.current.nsfw == NsfwMode.HIDE) posts.filterNot { it.over18 } else posts
@@ -175,5 +306,8 @@ class FeedViewModel(private val graph: AppGraph, val feed: Feed) : ViewModel() {
 
     companion object {
         const val PAGE = 25
+
+        /** Posts per request on home: one answer covers up to 80 subreddits, so take Reddit's maximum. */
+        const val HOME_LIMIT = 100
     }
 }

@@ -42,6 +42,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import com.xblackbytesx.upslop.ui.common.Format
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -194,6 +196,27 @@ fun SettingsScreen(graph: AppGraph) {
                     TextButton(onClick = { folderPicker.launch(null) }) { Text("Choose folder") }
                     if (downloadFolder != null) TextButton(onClick = { graph.downloads.useDefault() }) { Text("Use default") }
                 }
+            }
+            Section("Storage") {
+                var cacheBytes by remember { mutableStateOf<Long?>(null) }
+                LaunchedEffect(Unit) { cacheBytes = graph.content.size() }
+                Label("Saved posts and comments")
+                Text(
+                    cacheBytes?.let { Format.bytes(it) } ?: "…",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Up.palette.ink,
+                )
+                Text(
+                    "Feeds and threads you've opened, so they show at once next time. Dropped after a week unused (threads after three days), and never more than 30 MB.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
+                TextButton(onClick = {
+                    scope.launch {
+                        graph.content.clear()
+                        cacheBytes = graph.content.size()
+                    }
+                }) { Text("Clear") }
             }
             Section("Content") {
                 Label("NSFW posts")

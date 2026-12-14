@@ -52,6 +52,11 @@ class MergedFeed(
 
     val exhausted: Boolean get() = sources.all { it.done && it.buffer.isEmpty() }
 
+    /** Posts already on screen (from the cache, decision 29): [next] passes over them. */
+    fun skip(names: Collection<String>) {
+        seen.addAll(names)
+    }
+
     /** The next [count] posts, or fewer when every source has run out. */
     suspend fun next(count: Int = 25): List<Post> {
         val out = ArrayList<Post>(count)

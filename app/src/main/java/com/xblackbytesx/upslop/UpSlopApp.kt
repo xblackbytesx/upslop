@@ -43,6 +43,7 @@ class UpSlopApp : Application(), SingletonImageLoader.Factory {
         graph.scope.launch {
             graph.settings.settings.collect { graph.playback.capTo720 = it.dataSaver }
         }
+        graph.scope.launch { graph.content.trim() }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = graph.imageLoader
@@ -93,12 +94,11 @@ class AppGraph(
     val interactions = Interactions(api, scope)
     val posts = PostCache()
 
-    /**
-     * Subscriptions Reddit couldn't load this session (gone, private or
-     * banned; decision 4). Home leaves them out until the app restarts, so
-     * finding them costs requests only once.
-     */
-    val unavailable: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Subscriptions Reddit couldn't load, left out of home for a day (decision 4). */
+    val unavailable = com.xblackbytesx.upslop.data.Unavailable(context.noBackupFilesDir)
+
+    /** Feeds and threads you've seen, on disk (decision 29). */
+    val content = com.xblackbytesx.upslop.data.ContentCache(java.io.File(context.cacheDir, "content"))
     val playback = Playback(context, mediaHttp)
     val downloads = com.xblackbytesx.upslop.media.Downloads(context, mediaHttp, scope)
 
@@ -129,6 +129,8 @@ class AppGraph(
     suspend fun signOut() {
         auth.signOut()
         following.clear()
+        unavailable.clear()
+        content.clear()
         playback.stop("feed")
     }
 }

@@ -6,6 +6,7 @@ package com.xblackbytesx.upslop.reddit
 import kotlinx.serialization.Serializable
 
 /** Your vote on a post or comment. */
+@Serializable
 enum class Vote(val dir: Int) {
     UP(1), NONE(0), DOWN(-1);
 
@@ -18,11 +19,13 @@ enum class Vote(val dir: Int) {
     }
 }
 
+@Serializable
 data class ImageRef(val url: String, val width: Int, val height: Int) {
     val aspect: Float get() = if (width > 0 && height > 0) width.toFloat() / height else 0f
 }
 
 /** One picture with Reddit's downscaled copies, smallest first. */
+@Serializable
 data class Picture(val source: ImageRef, val previews: List<ImageRef>) {
     /**
      * The smallest copy at least [widthPx] wide, so a card never downloads
@@ -35,6 +38,7 @@ data class Picture(val source: ImageRef, val previews: List<ImageRef>) {
 }
 
 /** A playable stream. [hls] when Reddit gives one (it carries audio), else [mp4]. */
+@Serializable
 data class VideoRef(
     val hls: String?,
     val dash: String?,
@@ -50,6 +54,7 @@ data class VideoRef(
     val best: String? get() = hls ?: dash ?: mp4
 }
 
+@Serializable
 data class GalleryItem(val id: String, val picture: Picture?, val video: VideoRef?, val caption: String?) {
     val aspect: Float get() = video?.aspect ?: picture?.aspect ?: 1f
 }
@@ -59,6 +64,7 @@ data class GalleryItem(val id: String, val picture: Picture?, val video: VideoRe
  * post (`media_metadata`), keyed by its media id (decision 22). The body
  * names it with `![gif](id)`, or with a bare preview.redd.it link.
  */
+@Serializable
 data class InlineMedia(
     val id: String,
     /** The still: the original with Reddit's smaller copies. For a gif the original is the gif itself. */
@@ -72,15 +78,22 @@ data class InlineMedia(
 }
 
 /** What a post shows on top of its card (decision 11). Resolved once, in [Parse]. */
+@Serializable
 sealed interface Media {
+    @Serializable
     data object None : Media
+    @Serializable
     data class Image(val picture: Picture) : Media
+    @Serializable
     data class Gallery(val items: List<GalleryItem>) : Media
+    @Serializable
     data class Video(val video: VideoRef, val poster: Picture?) : Media
     /** A link to somewhere else, with Reddit's preview picture when it has one. */
+    @Serializable
     data class Link(val url: String, val domain: String, val picture: Picture?) : Media
 }
 
+@Serializable
 data class Post(
     val id: String,
     /** "t3_" + id: what vote, save and comments use. */
@@ -115,10 +128,12 @@ data class Post(
     val inlineMedia: Map<String, InlineMedia> = emptyMap(),
 )
 
+@Serializable
 sealed interface CommentNode {
     val name: String
     val depth: Int
 
+    @Serializable
     data class Comment(
         val id: String,
         override val name: String,
@@ -143,6 +158,7 @@ sealed interface CommentNode {
     ) : CommentNode
 
     /** "Load N more": children Reddit did not send yet. [children] empty with [count] 0 means "continue this thread". */
+    @Serializable
     data class More(
         val id: String,
         override val name: String,

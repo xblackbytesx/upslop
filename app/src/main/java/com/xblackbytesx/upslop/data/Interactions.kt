@@ -74,6 +74,16 @@ class Interactions(private val api: RedditApi, private val scope: CoroutineScope
     }
 
     /** Fresh data from Reddit wins: drops the local marks for these things. */
+    /**
+     * [posts] as you see them now, your local votes and saves applied, so a
+     * cached copy (decision 29) never brings back a vote you changed.
+     */
+    fun applied(posts: List<Post>): List<Post> = posts.map { p ->
+        val m = marks[p.name]?.value ?: return@map p
+        val vote = m.voteOr(p.vote)
+        p.copy(vote = vote, saved = m.savedOr(p.saved), score = displayScore(p.score, p.vote, vote))
+    }
+
     fun forget(names: Collection<String>) {
         names.forEach { n ->
             if (inFlight["vote:$n"] == null && inFlight["save:$n"] == null) marks[n]?.value = Mark()

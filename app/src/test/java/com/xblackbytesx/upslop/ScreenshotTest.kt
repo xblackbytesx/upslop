@@ -76,6 +76,7 @@ class ScreenshotTest {
         val context = RuntimeEnvironment.getApplication()
         context.noBackupFilesDir.listFiles()?.forEach { it.deleteRecursively() }
         context.filesDir.listFiles()?.forEach { it.deleteRecursively() }
+        File(context.cacheDir, "content").deleteRecursively()
     }
 
     private var loader: coil3.ImageLoader? = null

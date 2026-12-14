@@ -6,6 +6,7 @@ package com.xblackbytesx.upslop.ui.comments
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.data.ContentCache
 import com.xblackbytesx.upslop.reddit.CommentNode
 import com.xblackbytesx.upslop.reddit.CommentSort
 import com.xblackbytesx.upslop.reddit.Post
@@ -53,7 +54,11 @@ data class PostState(
  * main thread and once per comment, so every row has its final height on
  * first layout and the list never jumps while you scroll.
  */
-class PostViewModel(private val graph: AppGraph, private val postId: String) : ViewModel() {
+class PostViewModel(
+    private val graph: AppGraph,
+    private val postId: String,
+    private val clock: () -> Long = System::currentTimeMillis,
+) : ViewModel() {
     private val cached: Post? = graph.posts.get("t3_$postId")
     private val _state = MutableStateFlow(PostState(post = cached, sort = graph.settings.current.commentSort))
     val state: StateFlow<PostState> = _state.asStateFlow()
@@ -66,35 +71,75 @@ class PostViewModel(private val graph: AppGraph, private val postId: String) : V
 
     init {
         cached?.let { p -> viewModelScope.launch { _state.update { it.copy(postBlocks = parse(p)) } } }
-        load()
+        open()
     }
 
     fun setSort(sort: CommentSort) {
         if (sort == _state.value.sort) return
         _state.update { it.copy(sort = sort) }
-        load()
+        open()
     }
 
-    fun refresh() = load()
-
-    private fun load() {
+    /** Pull to refresh: always asks Reddit. */
+    fun refresh() {
         job?.cancel()
-        _state.update { it.copy(loading = true, error = null) }
+        job = viewModelScope.launch { fetch(quiet = false) }
+    }
+
+    /**
+     * The cached thread first (decision 29), then Reddit when the copy is
+     * older than [ContentCache.FRESH_MS]. The list keeps your place when
+     * fresh comments arrive: rows are keyed by comment.
+     */
+    private fun open() {
+        job?.cancel()
         job = viewModelScope.launch {
-            try {
-                val (post, comments) = graph.api.comments(postId, _state.value.sort)
-                tree = comments
-                post?.let { graph.posts.put(it) }
-                graph.interactions.forget(listOfNotNull(post?.name) + names(comments))
-                val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
-                val rows = flatten()
-                _state.update { it.copy(post = post ?: it.post, postBlocks = blocks, rows = rows, loading = false) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(loading = false, error = (e as? RedditException)?.message ?: "Couldn't load the comments.") }
+            val disk = graph.content.thread(postId, _state.value.sort)
+            if (disk == null) {
+                fetch(quiet = false)
+                return@launch
+            }
+            tree = disk.comments
+            // The feed's copy of the post is at least as new as the cached one.
+            val post = _state.value.post ?: disk.post?.also { graph.posts.put(it) }
+            val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
+            val rows = flatten()
+            _state.update { it.copy(post = post, postBlocks = blocks, rows = rows, loading = false, error = null) }
+            if (clock() - disk.savedAt >= ContentCache.FRESH_MS) fetch(quiet = true)
+        }
+    }
+
+    /** Fetches the thread; [quiet] when cached comments are showing, so no spinner. */
+    private suspend fun fetch(quiet: Boolean) {
+        if (!quiet) _state.update { it.copy(loading = true, error = null) }
+        try {
+            val (post, comments) = graph.api.comments(postId, _state.value.sort)
+            tree = comments
+            post?.let { graph.posts.put(it) }
+            graph.interactions.forget(listOfNotNull(post?.name) + names(comments))
+            val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
+            val rows = flatten()
+            _state.update { it.copy(post = post ?: it.post, postBlocks = blocks, rows = rows, loading = false, error = null) }
+            save()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val reason = (e as? RedditException)?.message
+            _state.update {
+                it.copy(
+                    loading = false,
+                    error = if (it.rows.isNotEmpty()) "Couldn't refresh the comments" + (reason?.let { r -> ": $r" } ?: ".") else reason ?: "Couldn't load the comments.",
+                )
             }
         }
+    }
+
+    private fun save() {
+        val post = _state.value.post?.let { graph.interactions.applied(listOf(it)).first() }
+        val tree = tree
+        val sort = _state.value.sort
+        if (tree.isEmpty() && post == null) return
+        graph.scope.launch { graph.content.putThread(postId, sort, post, tree) }
     }
 
     /** Collapses or expands a comment and everything under it. */
@@ -119,6 +164,7 @@ class PostViewModel(private val graph: AppGraph, private val postId: String) : V
                     graph.api.moreChildren(post.name, more, _state.value.sort, post.author)
                 }
                 tree = replace(tree, more.name, replacement)
+                save()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

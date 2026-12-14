@@ -17,7 +17,7 @@ subscriptions, no tracking, no algorithmic feed.
 | Module | What it is |
 |---|---|
 | `reddit/` | Pure Kotlin JVM. OAuth (`OAuth`, `ClientConfig`, `TokenApi`), the API client (`RedditClient`, `RedditApi`), models, JSON parsing and media resolution (`Parse`), the merged feed (`MergedFeed`). No Android imports. |
-| `app/.../data/` | `Auth` (account.json, sealed refresh token), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache`, `SettingsStore`, `ConfigBackup`. |
+| `app/.../data/` | `Auth` (account.json, sealed refresh token), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache` (memory), `ContentCache` (feeds and threads on disk, 29), `Unavailable` (skipped subscriptions, 4), `SettingsStore`, `ConfigBackup`. |
 | `app/.../media/` | `Playback`: the one ExoPlayer, its cache, ownership rules and viewer speed. `SavePlan` (what saving means, DASH audio lookup, pure) and `Downloads` (fetch, join, write). |
 | `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
 | `app/.../ui/` | `Root` (Navigation 3 keys), `connect/`, `feed/` (feed screen, sheets), `post/` (cards, media, vote pill), `comments/`, `viewer/` (full-screen media, zoom), `markdown/`, `settings/`, `theme/`, `common/`. |
@@ -73,9 +73,14 @@ subscriptions, no tracking, no algorithmic feed.
    banned, and subscriptions to such subreddits or to deleted accounts'
    profiles linger. A combined path that fails that way is split in
    halves and retried until each bad name stands alone (about
-   2 * log2(n) extra requests per bad name); those are skipped, kept in
-   `AppGraph.unavailable` for the session so later loads don't pay again,
-   and named in a dismissable card at the top of home. Rate limits,
+   2 * log2(n) extra requests per bad name); those are skipped and named
+   in a dismissable card at the top of home. Amended again 2026-12-14
+   (owner report: home slow to load): the skipped names are kept in
+   `unavailable.json` (`noBackupFilesDir`) for a day, and forgotten at
+   once when the subscription list changes, so the search isn't paid on
+   every launch. The subscription list itself is refreshed beside the
+   posts, never in front of them (only a list never fetched is waited
+   for), so a change on Reddit shows on the next load. Rate limits,
    sign-in and server errors are never treated as a gone subreddit. Only
    when every name fails does home show the error. A single subreddit or
    a multireddit still shows Reddit's own answer.
@@ -336,6 +341,40 @@ subscriptions, no tracking, no algorithmic feed.
     button spins meanwhile, and a short message says where the file went
     or why it didn't. Names are `subreddit_postid` (plus `_n` in a
     gallery); a name already taken gets Android's own suffix.
+
+29. **Feeds and threads on disk (2026-12-14).** Owner report: feeds slow
+    to open, Reddit timing out with nothing on screen, API calls spent on
+    the same posts again. What made it slow was waiting, not volume: no
+    copy survived a launch, the subscription list was refetched in front
+    of the posts, and skipped subscriptions were searched for again every
+    launch (4). Deltas don't help: Reddit's limits count requests, not
+    posts, and only the New sort can ask for "newer than".
+    - `ContentCache` keeps the first 100 posts of every feed you open
+      (per feed, sort and time range) and every thread you open (per
+      comment sort), as gzipped JSON in `cacheDir/content`. The models in
+      `:reddit` are `@Serializable` for this; a file that no longer reads
+      (`VERSION` bump, cut-off write) is a miss and is deleted. Your
+      local votes and saves are applied before a copy is written.
+    - Opening shows the copy at once. Opened within two minutes of the
+      last fetch (`FRESH_MS`), Reddit isn't asked at all. Older, the
+      first page is fetched in the background: at the top of the list it
+      takes the list's place; further down it waits behind a "New posts"
+      pill (tap: the new posts on top, then what you had, no repeats),
+      so nothing moves under your finger. Loading more under a cached
+      list continues from Reddit past the posts already shown. A failed
+      background fetch keeps the list and says so once. Threads refresh
+      the same way, without the pill: comment rows are keyed, so the
+      list keeps your place.
+    - Rolling retention: feeds not opened for 7 days and threads for 3
+      are dropped, then the least recently opened until it fits 30 MB;
+      trimmed at launch and every 25 writes. Android may also empty the
+      cache folder when storage runs low. Settings > Storage shows the
+      size and clears it; signing out clears it.
+    - Home asks for 100 posts per request (one request covers up to 80
+      subreddits) without `sr_detail`; the icons come from your
+      subscription list, so each answer is far smaller.
+    - No background prefetching: that would spend requests on feeds you
+      may never open.
 
 ## Milestones
 

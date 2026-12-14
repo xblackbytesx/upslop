@@ -4,9 +4,12 @@
 package com.xblackbytesx.upslop.ui.feed
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +34,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Settings
@@ -51,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +65,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,6 +116,26 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
     LaunchedEffect(state.error, state.posts.isEmpty()) {
         val e = state.error
         if (e != null && state.posts.isNotEmpty()) snackbar.showSnackbar(e)
+    }
+    LaunchedEffect(state.notice) {
+        val n = state.notice ?: return@LaunchedEffect
+        vm.noticeShown()
+        snackbar.showSnackbar(n)
+    }
+    // Decision 29: fresh posts may replace the list only while it is at the top.
+    LaunchedEffect(list) {
+        snapshotFlow { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 120 }
+            .distinctUntilChanged()
+            .collect { vm.setAtTop(it) }
+    }
+    // A replaced list starts at the top, not wherever its old first post ended up. Saved, so coming
+    // back from a post (a new composition) doesn't count as a replacement and keeps your place.
+    var handledReplace by rememberSaveable { mutableIntStateOf(state.replaced) }
+    LaunchedEffect(state.replaced) {
+        if (state.replaced != handledReplace) {
+            handledReplace = state.replaced
+            list.scrollToItem(0)
+        }
     }
 
     // Load the next page while five cards are still left.
@@ -211,6 +237,18 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
                         TextButton(onClick = { vm.refresh() }) { Text("Try again") }
                     }
                     else -> Centered { Message("Nothing here", "This feed has no posts for this sort.") }
+                }
+            }
+            AnimatedVisibility(
+                state.newPosts,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                enter = fadeIn(tween(160)) + slideInVertically { -it },
+                exit = fadeOut(tween(120)) + slideOutVertically { -it },
+            ) {
+                NewPostsPill {
+                    haptics.tick()
+                    vm.showNew()
+                    scope.launch { list.animateScrollToItem(0) }
                 }
             }
         }
@@ -387,5 +425,23 @@ private fun SkippedNotice(names: List<String>, modifier: Modifier = Modifier) {
             )
         }
         IconButton(onClick = { dismissed = true }) { Icon(Icons.Rounded.Close, "Dismiss") }
+    }
+}
+
+/** Fresher posts are waiting above (decision 29); tap to put them on top. */
+@Composable
+private fun NewPostsPill(onClick: () -> Unit) {
+    val p = Up.palette
+    Row(
+        Modifier
+            .clip(Shapes.pill)
+            .background(p.brand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(Icons.Rounded.ArrowUpward, null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Text("New posts", style = MaterialTheme.typography.labelLarge, color = Color.White)
     }
 }

@@ -6,6 +6,12 @@ package com.xblackbytesx.upslop.ui.common
 import java.util.Locale
 
 object Format {
+    /** "0 KB", "840 KB", "4.2 MB". */
+    fun bytes(n: Long): String = when {
+        n < 1024 * 1024 -> "${(n + 1023) / 1024} KB"
+        else -> String.format(java.util.Locale.US, "%.1f MB", n / (1024.0 * 1024.0))
+    }
+
     /** "now", "4m", "3h", "2d", "5w", "8mo", "3y". */
     fun age(createdSec: Long, nowMs: Long = System.currentTimeMillis()): String {
         val s = (nowMs / 1000 - createdSec).coerceAtLeast(0)

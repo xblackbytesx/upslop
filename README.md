@@ -8,6 +8,10 @@ Your subscriptions, beautifully, and nothing else.
 - **Bring your own key.** Paste the client id of your own Reddit "installed
   app" and sign in through your browser. No key baked into the app, no
   recompiling after updates.
+- **Opens instantly**: feeds and threads you've seen are kept on the phone
+  and shown at once, then refreshed in the background with a "New posts"
+  pill instead of a jumping list. Fewer API calls, and something to read
+  when Reddit is slow.
 - **Only what you follow.** Home is the posts of your subscriptions, merged
   on the phone. No suggestions, no algorithmic feed.
 - **Multireddits** and every subreddit you follow, one tap away.

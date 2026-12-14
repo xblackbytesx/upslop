@@ -26,14 +26,17 @@ class RedditApi(val client: RedditClient) {
 
     /**
      * One page of [path] ("/r/pics", "/r/a+b", "/user/x/m/y"). sr_detail adds
-     * the subreddit icon to every post, for the card's meta line.
+     * the subreddit icon to every post, for the card's meta line; home
+     * leaves it out ([detail] false) and takes the icons from your
+     * subscription list instead, which makes each answer far smaller
+     * (decision 29).
      */
-    suspend fun posts(path: String, sort: Sort, time: TimeRange, after: String?, limit: Int = 25): Page<Post> {
+    suspend fun posts(path: String, sort: Sort, time: TimeRange, after: String?, limit: Int = 25, detail: Boolean = true): Page<Post> {
         val params = mapOf(
             "limit" to limit.toString(),
             "after" to after,
             "t" to if (sort.timed) time.param else null,
-            "sr_detail" to "1",
+            "sr_detail" to if (detail) "1" else null,
         )
         return Parse.postListing(client.get("${path.trimEnd('/')}/${sort.path}", params))
     }
