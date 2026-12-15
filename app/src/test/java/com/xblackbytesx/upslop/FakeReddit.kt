@@ -43,6 +43,10 @@ class FakeReddit(
     /** Replies sent (decision 34), as "thing_id: text". */
     val replies = CopyOnWriteArrayList<String>()
 
+    /** Edits and deletes of your comments (decision 35), as "thing_id: text" and thing ids. */
+    val edits = CopyOnWriteArrayList<String>()
+    val deletes = CopyOnWriteArrayList<String>()
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         paths += path
@@ -57,6 +61,21 @@ class FakeReddit(
             path.startsWith("/r/") && path.removePrefix("/r/").substringBefore('/').split('+').any { it in gone } ->
                 MockResponse.Builder().code(404).body("""{"message":"Not Found","error":404}""").build()
             path == "/user/tester/saved" || path == "/user/tester/overview" -> json(saved())
+            path.endsWith("/about") && path.startsWith("/user/") ->
+                json("""{"kind":"t2","data":{"name":"${path.removePrefix("/user/").substringBefore('/')}","link_karma":12000,"comment_karma":3456,"created_utc":1420070400.0,"icon_img":""}}""")
+            path.endsWith("/comments") && path.startsWith("/user/") -> json(saved())
+            path == "/api/editusertext" -> {
+                val form = form(request)
+                edits += form["thing_id"] + ": " + form["text"]
+                val id = form["thing_id"].orEmpty().removePrefix("t1_")
+                json("""{"json":{"errors":[],"data":{"things":[{"kind":"t1","data":{"id":"$id","name":"t1_$id","parent_id":"t1_c2",
+                    "author":"tester","body":${quote(form["text"].orEmpty())},"score":1,"likes":true,"saved":false,
+                    "created_utc":${System.currentTimeMillis() / 1000},"edited":${System.currentTimeMillis() / 1000}.0,"depth":0}}]}}}""")
+            }
+            path == "/api/del" -> {
+                deletes += form(request)["id"].orEmpty()
+                json("{}")
+            }
             path == "/message/inbox" -> json(inboxListing(inbox))
             path == "/message/unread" -> json(inboxListing(inbox.filter { it in unread }))
             path == "/api/comment" -> {
@@ -91,6 +110,10 @@ class FakeReddit(
             }
             else -> MockResponse.Builder().code(404).body("{}").build()
         }
+    }
+
+    private fun form(request: RecordedRequest): Map<String, String> = request.body?.utf8().orEmpty().split('&').associate {
+        java.net.URLDecoder.decode(it.substringBefore('='), "UTF-8") to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8")
     }
 
     private fun json(body: String) = MockResponse.Builder()

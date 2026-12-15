@@ -86,23 +86,29 @@ fun ReplyScreen(graph: AppGraph, key: ReplyKey) {
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val text = rememberTextFieldState(graph.replies.draft(key.parent))
+    // An edit (decision 35) starts from your comment's text, or from where you left its draft.
+    val draftKey = if (key.edit) graph.replies.editKey(key.parent) else key.parent
+    val text = rememberTextFieldState(graph.replies.draft(draftKey).ifEmpty { if (key.edit) key.body else "" })
     var mode by rememberSaveable { mutableStateOf(Mode.WRITE) }
     var sending by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(mode) { if (mode == Mode.WRITE) focus.requestFocus() }
     // The draft follows your typing, so leaving (or the app being closed in the background) loses nothing.
-    LaunchedEffect(text) { snapshotFlow { text.text.toString() }.collect { graph.replies.keep(key.parent, it) } }
+    LaunchedEffect(text) {
+        snapshotFlow { text.text.toString() }.collect { graph.replies.keep(draftKey, if (key.edit && it == key.body) "" else it) }
+    }
 
     val body = text.text.toString().trim()
-    val canSend = body.isNotEmpty() && body.length <= REPLY_MAX && !sending
+    val canSend = body.isNotEmpty() && body.length <= REPLY_MAX && !sending && !(key.edit && body == key.body.trim())
     fun send() {
         if (!canSend) return
         sending = true
         scope.launch {
             try {
                 // On the app's scope: leaving mid-send must not cut off a request Reddit may already have.
-                graph.scope.async { graph.replies.send(key.parent, body, key.op) }.await()
+                graph.scope.async {
+                    if (key.edit) graph.replies.edit(key.parent, body, key.op) else graph.replies.send(key.parent, body, key.op)
+                }.await()
                 haptics.confirm()
                 nav.back()
             } catch (e: CancellationException) {
@@ -125,7 +131,7 @@ fun ReplyScreen(graph: AppGraph, key: ReplyKey) {
                 navigationIcon = { IconButton(onClick = { nav.back() }) { Icon(Icons.Rounded.Close, "Close, keep the draft") } },
                 title = {
                     Column {
-                        Text("Reply", style = MaterialTheme.typography.titleLarge, color = Up.palette.ink)
+                        Text(if (key.edit) "Edit comment" else "Reply", style = MaterialTheme.typography.titleLarge, color = Up.palette.ink)
                         key.to?.let { Text("to $it", style = MaterialTheme.typography.labelMedium, color = Up.palette.inkFaint) }
                     }
                 },
@@ -135,7 +141,7 @@ fun ReplyScreen(graph: AppGraph, key: ReplyKey) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Up.palette.brand)
                         } else {
                             IconButton(onClick = ::send, enabled = canSend) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, "Send", tint = if (canSend) Up.palette.brand else Up.palette.inkFaint)
+                                Icon(Icons.AutoMirrored.Rounded.Send, if (key.edit) "Save" else "Send", tint = if (canSend) Up.palette.brand else Up.palette.inkFaint)
                             }
                         }
                     }

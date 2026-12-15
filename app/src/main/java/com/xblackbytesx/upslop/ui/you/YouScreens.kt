@@ -34,10 +34,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,8 +84,11 @@ import com.xblackbytesx.upslop.reddit.Page
 import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.RedditException
 import com.xblackbytesx.upslop.reddit.SignInRequired
+import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.reddit.TimeRange
 import com.xblackbytesx.upslop.reddit.UserComment
 import com.xblackbytesx.upslop.reddit.UserItem
+import com.xblackbytesx.upslop.reddit.UserProfile
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.PostKey
 import com.xblackbytesx.upslop.ui.ReplyKey
@@ -97,15 +104,20 @@ import com.xblackbytesx.upslop.ui.markdown.LocalLinkHandler
 import com.xblackbytesx.upslop.ui.markdown.Markdown
 import com.xblackbytesx.upslop.ui.markdown.MarkdownParser
 import com.xblackbytesx.upslop.ui.post.ActionIcon
+import com.xblackbytesx.upslop.ui.post.ConfirmDelete
+import com.xblackbytesx.upslop.ui.post.OwnComment
+import com.xblackbytesx.upslop.ui.post.OwnMenu
 import com.xblackbytesx.upslop.ui.post.PostActions
 import com.xblackbytesx.upslop.ui.post.PostCard
 import com.xblackbytesx.upslop.ui.post.SaveButton
 import com.xblackbytesx.upslop.ui.post.VotePill
+import com.xblackbytesx.upslop.ui.post.isUser
 import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -269,6 +281,7 @@ fun InboxScreen(graph: AppGraph) {
     }
     val inboxState by inbox.state.collectAsStateWithLifecycle()
     val scoresState by scores.state.collectAsStateWithLifecycle()
+    val own = rememberOwnComments(graph, scores, snackbar)
     val state = if (tab == InboxTab.INBOX) inboxState else scoresState
     fun read(names: List<String>) = inbox.change { list -> list.map { if (it.name in names) it.copy(unread = false) else it } }
     // A reply sent from here (decision 34): say so, and the entry you answered is read. This page
@@ -322,18 +335,153 @@ fun InboxScreen(graph: AppGraph) {
                 }
             }
         } else {
-            userItems(scoresState.items, graph, actions)
+            userItems(scoresState.items, graph, actions, own)
         }
     }
 }
 
-private fun LazyListScope.userItems(list: List<UserItem>, graph: AppGraph, actions: PostActions) {
+private fun LazyListScope.userItems(
+    list: List<UserItem>,
+    graph: AppGraph,
+    actions: PostActions,
+    own: (UserComment) -> OwnComment? = { null },
+) {
     items(list, key = { it.name }, contentType = { if (it is UserItem.PostItem) "post" else "comment" }) { item ->
         when (item) {
             is UserItem.PostItem -> PostCard(item.post, graph.settings.current, actions, showSub = true, modifier = Modifier.animateItem())
-            is UserItem.CommentItem -> UserCommentCard(item.comment, actions, Modifier.animateItem())
+            is UserItem.CommentItem -> UserCommentCard(item.comment, actions, Modifier.animateItem(), own(item.comment))
         }
     }
+}
+
+/**
+ * Edit and delete for your comments in a list (decision 35): the delete
+ * dialog, and an edit applied when you come back from the edit screen
+ * (this page isn't composed while it's open, so it reads the last edit).
+ */
+@Composable
+private fun rememberOwnComments(graph: AppGraph, vm: PagedViewModel<UserItem>, snackbar: SnackbarHostState): (UserComment) -> OwnComment? {
+    val nav = LocalNav.current
+    val scope = rememberCoroutineScope()
+    val me = graph.auth.username
+    var deleting by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        graph.replies.lastEdit.collect { c ->
+            if (c == null || vm.state.value.items.none { it.name == c.name }) return@collect
+            graph.replies.editHandled(c)
+            vm.change { list ->
+                list.map { if (it is UserItem.CommentItem && it.name == c.name) UserItem.CommentItem(it.comment.copy(body = c.body, media = c.media)) else it }
+            }
+        }
+    }
+    deleting?.let { name ->
+        ConfirmDelete(onDismiss = { deleting = null }) {
+            deleting = null
+            scope.launch {
+                try {
+                    graph.scope.async { graph.replies.delete(name) }.await()
+                    vm.change { list -> list.filterNot { it.name == name } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    snackbar.showSnackbar((e as? RedditException)?.message ?: "Couldn't delete the comment.")
+                }
+            }
+        }
+    }
+    return { c ->
+        if (me != null && c.author.equals(me, ignoreCase = true)) {
+            OwnComment(
+                onEdit = { nav.go(ReplyKey(c.name, null, "", edit = true, body = c.body)) },
+                onDelete = { deleting = c.name },
+            )
+        } else {
+            null
+        }
+    }
+}
+
+private enum class UserTab(val label: String) { POSTS("Posts"), COMMENTS("Comments") }
+
+private val USER_SORTS = listOf(Sort.NEW to "New", Sort.HOT to "Hot", Sort.TOP to "Top of all time")
+
+/**
+ * Anyone's posts and comments (decision 35), opened from a name on a card,
+ * a comment or a u/name link. Your own comments get edit and delete.
+ */
+@Composable
+fun UserScreen(graph: AppGraph, name: String) {
+    var tab by rememberSaveable { mutableStateOf(UserTab.POSTS) }
+    var sort by rememberSaveable { mutableStateOf(Sort.NEW) }
+    var sortOpen by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val posts: PagedViewModel<Post> = viewModel(key = "user-$name-posts-$sort") {
+        PagedViewModel({ graph.api.userPosts(name, sort, TimeRange.ALL, it) }, { it.name }) { graph.learn(it) }
+    }
+    val comments: PagedViewModel<UserItem> = viewModel(key = "user-$name-comments") {
+        PagedViewModel({ graph.api.userComments(name, it) }, { it.name }) { graph.learnItems(it) }
+    }
+    val postsState by posts.state.collectAsStateWithLifecycle()
+    val commentsState by comments.state.collectAsStateWithLifecycle()
+    // Karma and age: nice to have, so a failure only leaves the line out.
+    val profile by produceState<UserProfile?>(null, name) { value = runCatching { graph.api.profile(name) }.getOrNull() }
+    val own = rememberOwnComments(graph, comments, snackbar)
+    val onPosts = tab == UserTab.POSTS
+
+    ListPage(
+        graph, "u/$name", if (onPosts) postsState else commentsState, listKey = "$tab-$sort", snackbar = snackbar,
+        onRefresh = { if (onPosts) posts.refresh() else comments.refresh() },
+        onMore = { if (onPosts) posts.loadMore() else comments.loadMore() },
+        empty = if (onPosts) "No posts" to "Nothing posted by u/$name that Reddit shows." else "No comments" to "No comments by u/$name that Reddit shows.",
+        tabs = {
+            Column {
+                profile?.let { ProfileLine(it) }
+                Segments(UserTab.entries, tab, { it.label }, Modifier.padding(horizontal = 12.dp)) { tab = it }
+            }
+        },
+        actions = {
+            if (onPosts) {
+                Box {
+                    IconButton(onClick = { sortOpen = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, "Sort") }
+                    DropdownMenu(sortOpen, onDismissRequest = { sortOpen = false }, containerColor = Up.palette.raised) {
+                        USER_SORTS.forEach { (s, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label, color = if (s == sort) Up.palette.up else Up.palette.ink) },
+                                onClick = {
+                                    sortOpen = false
+                                    sort = s
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { actions ->
+        if (onPosts) {
+            items(postsState.items, key = { it.name }, contentType = { "post" }) { post ->
+                PostCard(post, settings, actions, showSub = true, modifier = Modifier.animateItem())
+            }
+        } else {
+            userItems(commentsState.items, graph, actions, own)
+        }
+    }
+}
+
+@Composable
+private fun ProfileLine(profile: UserProfile) {
+    val since = if (profile.created > 0) {
+        " · on Reddit since " + java.time.Instant.ofEpochSecond(profile.created).atZone(java.time.ZoneId.systemDefault()).year
+    } else {
+        ""
+    }
+    Text(
+        if (profile.suspended) "This account is suspended." else "${Format.count(profile.karma)} karma$since",
+        style = MaterialTheme.typography.labelLarge,
+        color = Up.palette.inkMuted,
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -424,7 +572,7 @@ private fun ListPage(
 
 /** A comment outside its thread: the post it belongs to on top; tap to open the thread at it. */
 @Composable
-fun UserCommentCard(c: UserComment, actions: PostActions, modifier: Modifier = Modifier) {
+fun UserCommentCard(c: UserComment, actions: PostActions, modifier: Modifier = Modifier, own: OwnComment? = null) {
     val p = Up.palette
     val nav = LocalNav.current
     val blocks = remember(c.body) { MarkdownParser.parse(c.body, c.media) }
@@ -446,13 +594,22 @@ fun UserCommentCard(c: UserComment, actions: PostActions, modifier: Modifier = M
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(end = 8.dp),
         )
-        Text("u/${c.author} · ${Format.age(c.created)}", style = MaterialTheme.typography.labelMedium, color = p.inkFaint)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "u/${c.author}",
+                style = MaterialTheme.typography.labelMedium,
+                color = p.inkFaint,
+                modifier = Modifier.clip(Shapes.chip).clickable(enabled = isUser(c.author), onClickLabel = "Open u/${c.author}") { actions.openUser(c.author) },
+            )
+            Text(" · ${Format.age(c.created)}", style = MaterialTheme.typography.labelMedium, color = p.inkFaint)
+        }
         Spacer(Modifier.height(6.dp))
         Box(Modifier.padding(end = 8.dp)) { Markdown(blocks, style = MaterialTheme.typography.bodyMedium) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             VotePill(c.name, c.vote, c.score, c.scoreHidden, actions, compact = true)
             Spacer(Modifier.weight(1f))
             SaveButton(c.name, c.saved, actions, compact = true)
+            own?.let { OwnMenu(it) }
         }
     }
 }

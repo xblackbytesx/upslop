@@ -3,15 +3,16 @@
 
 package com.xblackbytesx.upslop.data
 
+import com.xblackbytesx.upslop.reddit.CommentNode
 import com.xblackbytesx.upslop.reddit.Posted
 import com.xblackbytesx.upslop.reddit.RedditApi
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** A reply Reddit accepted: [parent] is the post, comment or message it answers. */
 data class Sent(val parent: String, val posted: Posted)
@@ -37,7 +38,20 @@ class Replies(private val api: RedditApi) {
         _last.compareAndSet(sent, null)
     }
 
+    /** Your edited comments, as Reddit sent them back (decision 35); [lastEdit] as [last] is for replies. */
+    private val _edits = MutableSharedFlow<CommentNode.Comment>(extraBufferCapacity = 16)
+    val edits: SharedFlow<CommentNode.Comment> = _edits.asSharedFlow()
+    private val _lastEdit = MutableStateFlow<CommentNode.Comment?>(null)
+    val lastEdit: StateFlow<CommentNode.Comment?> = _lastEdit.asStateFlow()
+
+    fun editHandled(comment: CommentNode.Comment) {
+        _lastEdit.compareAndSet(comment, null)
+    }
+
     private val drafts = ConcurrentHashMap<String, String>()
+
+    /** The draft of an edit is kept apart from a reply to the same comment. */
+    fun editKey(name: String) = "edit:$name"
 
     fun draft(parent: String): String = drafts[parent].orEmpty()
 
@@ -55,8 +69,20 @@ class Replies(private val api: RedditApi) {
         return posted
     }
 
+    /** Replaces your comment's text; retried like a vote, since setting a text twice is harmless (35). */
+    suspend fun edit(name: String, text: String, op: String?): CommentNode.Comment {
+        val comment = api.edit(name, text, op)
+        drafts.remove(editKey(name))
+        _lastEdit.value = comment
+        _edits.emit(comment)
+        return comment
+    }
+
+    suspend fun delete(name: String) = api.delete(name)
+
     fun clear() {
         drafts.clear()
         _last.value = null
+        _lastEdit.value = null
     }
 }

@@ -14,12 +14,14 @@ import com.xblackbytesx.upslop.reddit.CommentSort
 import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.Posted
 import com.xblackbytesx.upslop.reddit.RedditException
+import com.xblackbytesx.upslop.reddit.Vote
 import com.xblackbytesx.upslop.ui.markdown.MarkdownParser
 import com.xblackbytesx.upslop.ui.markdown.MdBlock
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +87,59 @@ class PostViewModel(
         cached?.let { p -> viewModelScope.launch { _state.update { it.copy(postBlocks = parse(p)) } } }
         open()
         viewModelScope.launch { graph.replies.sent.collect { onSent(it) } }
+        viewModelScope.launch { graph.replies.edits.collect { onEdited(it) } }
+    }
+
+    /** Your comment, edited (decision 35): its new text in place, marked edited. */
+    private suspend fun onEdited(c: CommentNode.Comment) {
+        if (!contains(tree, c.name)) return
+        parsed.remove(c.name)
+        tree = change(tree, c.name) { it.copy(body = c.body, media = c.media, edited = true) }
+        mine[c.name]?.let { (parent, old) -> mine[c.name] = parent to old.copy(body = c.body, media = c.media, edited = true) }
+        val rows = flatten()
+        _state.update { it.copy(rows = rows) }
+        save()
+    }
+
+    /**
+     * Deletes your comment (decision 35). Like Reddit, one with replies stays
+     * as "[deleted]" so the replies keep their place; one without goes.
+     */
+    fun delete(name: String) {
+        viewModelScope.launch {
+            try {
+                // On the app's scope: leaving the thread doesn't cut the request off.
+                graph.scope.async { graph.replies.delete(name) }.await()
+                parsed.remove(name)
+                mine.remove(name)
+                tree = remove(tree, name)
+                val rows = flatten()
+                _state.update { s -> s.copy(rows = rows, post = s.post?.let { it.copy(numComments = (it.numComments - 1).coerceAtLeast(0)) }) }
+                save()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(error = (e as? RedditException)?.message ?: "Couldn't delete the comment.") }
+            }
+        }
+    }
+
+    private fun change(nodes: List<CommentNode>, name: String, f: (CommentNode.Comment) -> CommentNode.Comment): List<CommentNode> =
+        nodes.map { n ->
+            when {
+                n !is CommentNode.Comment -> n
+                n.name == name -> f(n)
+                else -> n.copy(replies = change(n.replies, name, f))
+            }
+        }
+
+    private fun remove(nodes: List<CommentNode>, name: String): List<CommentNode> = nodes.mapNotNull { n ->
+        when {
+            n !is CommentNode.Comment -> n
+            n.name != name -> n.copy(replies = remove(n.replies, name))
+            n.replies.isEmpty() -> null
+            else -> n.copy(author = "[deleted]", body = "[deleted]", isSubmitter = false, flair = null, media = emptyMap(), vote = Vote.NONE)
+        }
     }
 
     fun jumped() = _state.update { it.copy(jumpTo = null) }

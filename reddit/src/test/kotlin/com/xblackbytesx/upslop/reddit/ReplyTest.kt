@@ -57,6 +57,42 @@ class ReplyTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun `an edit sends the new text and comes back as the comment`() = runTest {
+        server.enqueue(MockResponse.Builder().body(made).build())
+        val c = api().edit("t1_new1", "Thanks **all**")
+        assertEquals("t1_new1", c.name)
+        val request = server.takeRequest()
+        assertEquals("/api/editusertext", request.url.encodedPath)
+        assertTrue(java.net.URLDecoder.decode(request.body!!.utf8(), "UTF-8").contains("thing_id=t1_new1"))
+    }
+
+    @Test fun `delete names the thing, and is retried like a vote`() = runTest {
+        server.enqueue(MockResponse.Builder().code(503).build())
+        server.enqueue(MockResponse.Builder().body("{}").build())
+        api().delete("t1_new1")
+        assertEquals(2, server.requestCount)
+        server.takeRequest()
+        val request = server.takeRequest()
+        assertEquals("/api/del", request.url.encodedPath)
+        assertEquals("id=t1_new1", request.body!!.utf8())
+    }
+
+    @Test fun `a user's posts sort by parameter, and the profile reads karma and suspension`() = runTest {
+        server.enqueue(MockResponse.Builder().body(Fixtures.listing(null, Fixtures.post("p1"))).build())
+        server.enqueue(MockResponse.Builder().body("""{"kind":"t2","data":{"name":"bob","link_karma":10,"comment_karma":5,"created_utc":1420070400.0}}""").build())
+        server.enqueue(MockResponse.Builder().body("""{"kind":"t2","data":{"name":"gone","is_suspended":true}}""").build())
+        val a = api()
+        assertEquals(1, a.userPosts("bob", Sort.TOP, TimeRange.ALL, null).items.size)
+        val r = server.takeRequest()
+        assertEquals("/user/bob/submitted", r.url.encodedPath)
+        assertEquals("top", r.url.queryParameter("sort"))
+        assertEquals("all", r.url.queryParameter("t"))
+        val bob = a.profile("bob")
+        assertEquals(15, bob.karma)
+        assertEquals(1420070400L, bob.created)
+        assertTrue(a.profile("gone").suspended)
+    }
+
     @Test fun `Reddit's own refusal is shown as it says it`() = runTest {
         server.enqueue(MockResponse.Builder().body("""{"json":{"errors":[["RATELIMIT","you are doing that too much. try again in 5 minutes.","ratelimit"]]}}""").build())
         try {

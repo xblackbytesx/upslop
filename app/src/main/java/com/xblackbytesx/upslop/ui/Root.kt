@@ -46,6 +46,7 @@ import com.xblackbytesx.upslop.ui.viewer.PictureViewer
 import com.xblackbytesx.upslop.ui.you.HistoryScreen
 import com.xblackbytesx.upslop.ui.you.InboxScreen
 import com.xblackbytesx.upslop.ui.you.SavedScreen
+import com.xblackbytesx.upslop.ui.you.UserScreen
 import kotlinx.serialization.Serializable
 
 // Screens (decision 7). The back stack is plain state: predictive back,
@@ -69,7 +70,18 @@ import kotlinx.serialization.Serializable
  * Writing a reply (decision 34) to [parent] (t3, t1 or t4). [to] and
  * [quote] say what you answer; [op] is the thread's author, if known.
  */
-@Serializable data class ReplyKey(val parent: String, val to: String?, val quote: String, val op: String? = null) : NavKey
+@Serializable data class ReplyKey(
+    val parent: String,
+    val to: String?,
+    val quote: String,
+    val op: String? = null,
+    /** Editing your comment [parent] (decision 35) instead of replying; [body] is its current text. */
+    val edit: Boolean = false,
+    val body: String = "",
+) : NavKey
+
+/** A user's posts and comments (decision 35). */
+@Serializable data class UserKey(val name: String) : NavKey
 @Serializable data object SettingsKey : NavKey
 @Serializable data object LicensesKey : NavKey
 @Serializable data class LicenseTextKey(val license: String) : NavKey
@@ -152,6 +164,7 @@ fun UpSlopRoot(graph: AppGraph) {
                     entry<HistoryKey> { HistoryScreen(graph) }
                     entry<InboxKey> { InboxScreen(graph) }
                     entry<ReplyKey> { key -> ReplyScreen(graph, key) }
+                    entry<UserKey> { key -> UserScreen(graph, key.name) }
                     entry<SettingsKey> { SettingsScreen(graph) }
                     entry<LicensesKey> { LicensesScreen() }
                     entry<LicenseTextKey> { key -> LicenseTextScreen(key.license) }

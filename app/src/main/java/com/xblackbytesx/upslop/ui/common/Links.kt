@@ -47,6 +47,9 @@ sealed interface RedditLink {
     data class ToFeed(val feed: Feed) : RedditLink
     data class ToPost(val postId: String) : RedditLink
 
+    /** A user's profile: their posts and comments (decision 35). */
+    data class ToUser(val name: String) : RedditLink
+
     companion object {
         private val hosts = setOf("reddit.com", "www.reddit.com", "old.reddit.com", "new.reddit.com", "np.reddit.com", "m.reddit.com", "redd.it")
         private val sub = Regex("^/r/([A-Za-z0-9_]{2,21})/?$")
@@ -54,9 +57,12 @@ sealed interface RedditLink {
         private val shortPost = Regex("^/([a-z0-9]{3,12})/?$")
         private val multi = Regex("^/(?:user|u)/([A-Za-z0-9_-]{2,30})/m/([A-Za-z0-9_]{2,50})/?$")
         private val bareSub = Regex("^/?r/([A-Za-z0-9_]{2,21})/?$")
+        private val user = Regex("^/(?:user|u)/([A-Za-z0-9_-]{2,30})/?$")
+        private val bareUser = Regex("^/?u/([A-Za-z0-9_-]{2,30})/?$")
 
         fun parse(url: String): RedditLink? {
             bareSub.matchEntire(url)?.let { return ToFeed(Feed.Sub(it.groupValues[1])) }
+            bareUser.matchEntire(url)?.let { return ToUser(it.groupValues[1]) }
             val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
             if (uri.scheme != null && uri.scheme != "https" && uri.scheme != "http") return null
             val host = uri.host?.lowercase()
@@ -68,6 +74,7 @@ sealed interface RedditLink {
             multi.matchEntire(path)?.let {
                 return ToFeed(Feed.Multi("/user/${it.groupValues[1]}/m/${it.groupValues[2]}", it.groupValues[2]))
             }
+            user.matchEntire(path)?.let { return ToUser(it.groupValues[1]) }
             return null
         }
     }

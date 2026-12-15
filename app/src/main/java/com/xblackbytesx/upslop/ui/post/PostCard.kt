@@ -110,13 +110,25 @@ fun MetaLine(post: Post, showSub: Boolean, actions: PostActions) {
                 Text("r/${post.subreddit}", style = MaterialTheme.typography.labelMedium, color = p.ink, maxLines = 1)
             }
         }
-        Text(
-            (if (showSub) "" else "u/${post.author} · ") + Format.age(post.created) + (if (showSub) " · u/${post.author}" else ""),
-            style = MaterialTheme.typography.labelMedium,
-            color = p.inkFaint,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        // The author opens their posts and comments (decision 35).
+        val author = @Composable {
+            Text(
+                "u/${post.author}",
+                style = MaterialTheme.typography.labelMedium,
+                color = p.inkFaint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clip(Shapes.chip)
+                    .clickable(enabled = isUser(post.author), onClickLabel = "Open u/${post.author}") { actions.openUser(post.author) },
+            )
+        }
+        if (showSub) {
+            Text(Format.age(post.created) + " ·", style = MaterialTheme.typography.labelMedium, color = p.inkFaint, maxLines = 1)
+            author()
+        } else {
+            author()
+            Text("· " + Format.age(post.created), style = MaterialTheme.typography.labelMedium, color = p.inkFaint, maxLines = 1)
+        }
         if (post.stickied) Icon(Icons.Rounded.PushPin, "Pinned", tint = p.up, modifier = Modifier.size(14.dp))
         if (post.over18) Tag("NSFW", p.nsfw)
         if (post.spoiler) Tag("Spoiler", p.inkMuted)

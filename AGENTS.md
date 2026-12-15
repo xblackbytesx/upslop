@@ -541,8 +541,38 @@ subscriptions, no tracking, no algorithmic feed.
       "Reply sent" shows. The inbox isn't composed under the reply
       screen (Navigation 3 keeps only the top entry), so `Replies.last`
       holds the latest reply until it comes back.
-    - Not yet: editing or deleting your comments, new messages and new
-      posts (M2).
+    - Not yet: new messages and new posts (M2). Editing and deleting came
+      with decision 35.
+
+35. **Your comments, and anyone's profile (2026-12-15).** Owner request:
+    edit and delete your own comments; tap a username to see that user's
+    posts.
+    - Edit and delete: your own comments (author is the signed-in name)
+      get a "More" menu beside the vote pill, in threads, on your profile
+      and in the inbox's "Your scores". Edit reuses the reply screen
+      (`ReplyKey.edit`), starting from the comment's text, with its draft
+      kept apart from a reply's; Save is off until the text changes.
+      `/api/editusertext` returns the comment, which takes the old one's
+      place, marked edited. Delete asks first (Reddit has no undo), then
+      `/api/del`; like Reddit, a comment with replies stays as
+      "[deleted]" so they keep their place, one without goes. Both set a
+      state, so both are retried like a vote (30), unlike a new reply
+      (34). Lists that aren't composed under the edit screen read
+      `Replies.lastEdit` when they come back, as the inbox does for
+      replies.
+    - Profiles (`UserKey`): the author on cards, the post page and
+      comments opens it, as do `/u/name` and `reddit.com/user/name` links
+      (multireddit links still open the multi). Posts
+      (`/user/<name>/submitted`, New, Hot or Top of all time; profiles
+      sort with a `sort` parameter, not a path) and Comments
+      (`/user/<name>/comments`, newest first) tabs, under a line with
+      karma and the year the account was made (`/about`; left out if it
+      fails, "suspended" when it is). "[deleted]" opens nothing.
+    - Tapping a comment's author opens the profile; tapping anywhere else
+      on the comment still folds its thread (19).
+    - Mentions: `u/name` and `r/name` in comments and posts link as on
+      Reddit (with or without the leading slash, not inside a word, a
+      path or another link).
 
 ## Milestones
 
@@ -555,7 +585,8 @@ subscriptions, no tracking, no algorithmic feed.
   with unread count; subscribe and unsubscribe; create and edit
   multireddits; saved and history lists; user profiles. (Saved, history
   as votes, the inbox with alerts and your scores came early, decision
-  33; replying to posts, comments and messages, decision 34.)
+  33; replying to posts, comments and messages, decision 34; editing
+  and deleting your comments and user profiles, decision 35.)
 - **M3 Media breadth.** Redgifs, Streamable, imgur albums, YouTube handoff,
   picture in picture. (Saving media to the phone came early, decision 28.)
 - **M4 Find and filter.** Search; keyword, subreddit and flair filters;

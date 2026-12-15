@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import coil3.SingletonImageLoader
 import coil3.request.allowHardware
@@ -187,7 +188,8 @@ class ScreenshotTest {
         settleImages()
         shot("post")
 
-        rule.onNodeWithText("breadfan").performClick()
+        // The comment's text folds its thread; the author's name opens their profile (decision 35).
+        rule.onNodeWithText("Which bakery?", substring = true).performClick()
         waitForText("+8")
         shot("post-collapsed")
 
@@ -295,6 +297,47 @@ class ScreenshotTest {
         waitForText("Reply sent")
         assertEquals("t4_m1: Of course, go ahead.", reddit.replies.last())
         waitForApp(what = "the message marked read") { reddit.reads.any { it.contains("t4_m1") } }
+    }
+
+    /** Decision 35: a name opens the user's posts and comments; your own comment can be edited and deleted. */
+    @Test fun userPageAndOwnComment() {
+        start(signedIn = true)
+        show()
+        waitForText("A quiet lake at dawn")
+        rule.onNodeWithText("u/someone_p1").performClick()
+        waitForText("on Reddit since 20")
+        waitForText("A quiet lake at dawn")
+        assertTrue(reddit.paths.toString(), reddit.paths.contains("/user/someone_p1/submitted"))
+        settleImages()
+        shot("user")
+        rule.onNodeWithText("Comments").performClick()
+        waitForText("My monstera grew a new leaf")
+        rule.onNodeWithContentDescription("Back").performClick()
+
+        waitForText("What small thing made your week better?")
+        rule.onNodeWithText("What small thing made your week better?").performClick()
+        waitForText("The little one on the corner")
+        rule.onAllNodesWithContentDescription("Reply")[2].performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("First try")
+        rule.onNodeWithContentDescription("Send").performClick()
+        waitForText("First try")
+
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Edit").performClick()
+        waitForText("Edit comment")
+        rule.onNode(hasSetTextAction()).performTextClearance()
+        rule.onNode(hasSetTextAction()).performTextInput("Second, better try")
+        rule.onNodeWithContentDescription("Save").performClick()
+        waitForText("Second, better try")
+        assertEquals(listOf("t1_mine1: Second, better try"), reddit.edits.toList())
+
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Delete").performClick()
+        waitForText("Delete this comment?")
+        shot("delete-comment")
+        rule.onNodeWithText("Delete").performClick()
+        rule.waitUntilDoesNotExist(hasText("Second, better try", substring = true), 10_000)
+        assertEquals(listOf("t1_mine1"), reddit.deletes.toList())
     }
 
     /** Decision 25: the card picture presets, beside feed-light (Natural). */

@@ -100,6 +100,33 @@ class RedditApi(val client: RedditClient) {
     suspend fun reply(thing: String, text: String, op: String? = null): Posted =
         Parse.posted(client.post("/api/comment", mapOf("thing_id" to thing, "text" to text), retry = false), op)
 
+    /** [user]'s posts (decision 35). Profiles sort with a parameter, not a path: hot, new, top, controversial. */
+    suspend fun userPosts(user: String, sort: Sort, time: TimeRange, after: String?): Page<Post> = Parse.postListing(
+        client.get(
+            "/user/$user/submitted",
+            mapOf("limit" to "25", "after" to after, "sort" to sort.path, "t" to if (sort.timed) time.param else null, "sr_detail" to "1"),
+        ),
+    )
+
+    /** [user]'s comments, newest first, each with its post. */
+    suspend fun userComments(user: String, after: String?): Page<UserItem> =
+        Parse.userListing(client.get("/user/$user/comments", mapOf("limit" to "25", "after" to after, "sort" to "new")))
+
+    suspend fun profile(user: String): UserProfile = Parse.profile(client.get("/user/$user/about"))
+
+    /**
+     * Replaces the text of your comment [thing]. Setting a text is safe to
+     * repeat, so the usual retries apply (decision 35).
+     */
+    suspend fun edit(thing: String, text: String, op: String? = null): CommentNode.Comment =
+        (Parse.posted(client.post("/api/editusertext", mapOf("thing_id" to thing, "text" to text)), op) as? Posted.Comment)?.comment
+            ?: throw RedditException(0, "Reddit didn't send the edited comment back.")
+
+    /** Deletes your post or comment. Deleting twice is harmless, so it is retried like a vote. */
+    suspend fun delete(thing: String) {
+        client.post("/api/del", mapOf("id" to thing))
+    }
+
     suspend fun vote(name: String, vote: Vote) {
         client.post("/api/vote", mapOf("id" to name, "dir" to vote.dir.toString()))
     }

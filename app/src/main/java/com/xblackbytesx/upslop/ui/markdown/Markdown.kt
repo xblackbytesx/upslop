@@ -126,6 +126,9 @@ object MarkdownParser {
     private const val SPOILER_OPEN = ''
     private const val SPOILER_CLOSE = ''
     private val spoiler = Regex(""">!(.+?)!<""", RegexOption.DOT_MATCHES_ALL)
+    /** Reddit's mentions: u/name (3 to 20 characters) and r/name, not inside a word or a path. */
+    private val mention = Regex("""(?<![A-Za-z0-9_/])/?(u|r)/([A-Za-z0-9_-]{2,21})(?![A-Za-z0-9_/-])""")
+
     private val superscript = Regex("""\^\(([^)]+)\)|\^([^\s^]+)""")
 
     // Reddit writes an uploaded picture as a bare preview.redd.it link to
@@ -203,7 +206,8 @@ object MarkdownParser {
             is StrongEmphasis -> listOf(Inline.Styled(Inline.Style.STRONG, inlines(n)))
             is Strikethrough -> listOf(Inline.Styled(Inline.Style.STRIKE, inlines(n)))
             is Link -> hosted(n.destination)?.takeIf { !it.emote }?.let { listOf(Inline.Media(it)) }
-                ?: listOf(Inline.Link(n.destination, inlines(n)))
+                // A mention inside a link's text stays part of that link.
+                ?: listOf(Inline.Link(n.destination, inlines(n).flatMap { if (it is Inline.Link) it.children else listOf(it) }))
             is Image -> hosted(n.destination)?.let { listOf(if (it.emote) Inline.Emote(it) else Inline.Media(it)) }
                 ?: listOf(Inline.Link(n.destination, listOf(Inline.Text(plain(n).ifBlank { "image" }))))
             is SoftLineBreak -> listOf(Inline.Text(" "))
@@ -214,7 +218,7 @@ object MarkdownParser {
 
         /** Splits plain text into text, spoilers and superscript. */
         private fun text(s: String): List<Inline> {
-            if (s.indexOf(SPOILER_OPEN) < 0 && s.indexOf('^') < 0) return listOf(Inline.Text(s))
+            if (s.indexOf(SPOILER_OPEN) < 0 && s.indexOf('^') < 0) return ArrayList<Inline>().also { mentions(s, it) }
             val out = ArrayList<Inline>()
             var i = 0
             while (i < s.length) {
@@ -232,8 +236,23 @@ object MarkdownParser {
         private fun supers(s: String, out: MutableList<Inline>) {
             var last = 0
             superscript.findAll(s).forEach { m ->
-                if (m.range.first > last) out += Inline.Text(s.substring(last, m.range.first))
+                if (m.range.first > last) mentions(s.substring(last, m.range.first), out)
                 out += Inline.Super(m.groupValues[1].ifEmpty { m.groupValues[2] })
+                last = m.range.last + 1
+            }
+            if (last < s.length) mentions(s.substring(last), out)
+        }
+
+        /** u/name and r/name in plain text become links, as on Reddit (decision 35). */
+        private fun mentions(s: String, out: MutableList<Inline>) {
+            if (s.indexOf("u/") < 0 && s.indexOf("r/") < 0) {
+                out += Inline.Text(s)
+                return
+            }
+            var last = 0
+            mention.findAll(s).forEach { m ->
+                if (m.range.first > last) out += Inline.Text(s.substring(last, m.range.first))
+                out += Inline.Link("/${m.groupValues[1]}/${m.groupValues[2]}", listOf(Inline.Text(m.value)))
                 last = m.range.last + 1
             }
             if (last < s.length) out += Inline.Text(s.substring(last))

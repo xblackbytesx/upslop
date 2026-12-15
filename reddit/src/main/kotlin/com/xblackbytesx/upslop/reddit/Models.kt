@@ -238,6 +238,16 @@ sealed interface UserItem {
     }
 }
 
+/** A user's public profile (decision 35). */
+data class UserProfile(
+    val name: String,
+    val karma: Int,
+    /** Epoch seconds; 0 when Reddit doesn't say (suspended accounts). */
+    val created: Long,
+    val iconUrl: String?,
+    val suspended: Boolean,
+)
+
 /** What Reddit made of a reply (decision 34). */
 sealed interface Posted {
     /** A comment, ready to show in its thread. */

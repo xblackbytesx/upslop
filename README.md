@@ -23,7 +23,9 @@ Your subscriptions, beautifully, and nothing else.
   on, and replies, mentions and messages with a notification, checked
   in the background without Google services. Your posts' scores too.
 - **Reply** to posts, comments and messages, with a Markdown preview.
-  Drafts are kept until you send.
+  Drafts are kept until you send. Edit or delete your own comments.
+- **Profiles.** Tap any username, or a u/name in a comment, for that
+  user's posts and comments.
 - **Cards** with media on top: pictures, galleries and video play inside
   the app, Reddit video and gifs inline in the feed.
 - **Full-screen viewer** with pinch and double-tap zoom, gallery paging,

@@ -299,6 +299,17 @@ object Parse {
         }
     }
 
+    fun profile(root: JsonElement): UserProfile {
+        val d = root.obj?.obj("data") ?: throw RedditException(404, "Not found on Reddit.")
+        return UserProfile(
+            name = d.str("name").orEmpty(),
+            karma = (d.int("link_karma") ?: 0) + (d.int("comment_karma") ?: 0),
+            created = d.long("created_utc") ?: 0,
+            iconUrl = d.str("icon_img")?.substringBefore('?')?.takeIf { it.startsWith("https://") },
+            suspended = d.bool("is_suspended") == true,
+        )
+    }
+
     /** A listing of posts and comments, such as your saved things or your overview. */
     fun userListing(root: JsonElement): Page<UserItem> {
         val data = root.obj?.obj("data") ?: return Page(emptyList(), null)

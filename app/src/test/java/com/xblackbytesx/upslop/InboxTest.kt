@@ -10,7 +10,10 @@ import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.reddit.InboxItem
 import com.xblackbytesx.upslop.reddit.InboxKind
 import com.xblackbytesx.upslop.reddit.Wire
+import com.xblackbytesx.upslop.ui.comments.CommentRow
 import com.xblackbytesx.upslop.ui.comments.PostViewModel
+import com.xblackbytesx.upslop.ui.markdown.Inline
+import com.xblackbytesx.upslop.ui.markdown.MdBlock
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
@@ -186,6 +189,37 @@ class InboxTest {
         loaded(vm, "the reply on top") { vm.state.value.rows.firstOrNull()?.key == "t1_mine1" }
         assertEquals(0, vm.state.value.rows.first().depth)
         assertEquals("", graph.replies.draft("t3_p2"))
+    }
+
+    @Test fun `editing your comment changes it in place, deleting removes it or leaves deleted for its replies`() {
+        val vm = PostViewModel(graph, "p2")
+        loaded(vm)
+        runBlocking { graph.replies.send("t1_c2", "First try", op = "someone_p2") }
+        loaded(vm, "the reply") { vm.state.value.rows.any { it.key == "t1_mine1" } }
+
+        runBlocking { graph.replies.edit("t1_mine1", "Second, *better* try", op = "someone_p2") }
+        loaded(vm, "the edit") {
+            (vm.state.value.rows.firstOrNull { it.key == "t1_mine1" } as? CommentRow.Item)?.comment?.body == "Second, *better* try"
+        }
+        val edited = vm.state.value.rows.first { it.key == "t1_mine1" } as CommentRow.Item
+        assertTrue(edited.comment.edited)
+        assertEquals("Second, better try", (edited.blocks.single() as MdBlock.Para).inlines.joinToString("") { i ->
+            when (i) {
+                is Inline.Text -> i.text
+                is Inline.Styled -> (i.children.single() as Inline.Text).text
+                else -> ""
+            }
+        })
+
+        // No replies under it: it goes.
+        vm.delete("t1_mine1")
+        loaded(vm, "the delete") { vm.state.value.rows.none { it.key == "t1_mine1" } }
+        assertEquals(listOf("t1_mine1"), reddit.deletes)
+
+        // With replies (c2 has c3 under it): it stays as [deleted], the reply keeps its place.
+        vm.delete("t1_c2")
+        loaded(vm, "the second delete") { (vm.state.value.rows.first { it.key == "t1_c2" } as CommentRow.Item).comment.author == "[deleted]" }
+        assertTrue(vm.state.value.rows.any { it.key == "t1_c3" })
     }
 
     @Test fun `headlines say who and what`() {

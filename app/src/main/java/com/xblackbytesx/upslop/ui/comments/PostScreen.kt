@@ -87,12 +87,16 @@ import com.xblackbytesx.upslop.ui.markdown.Markdown
 import com.xblackbytesx.upslop.ui.markdown.MdBlock
 import com.xblackbytesx.upslop.ui.post.ActionIcon
 import com.xblackbytesx.upslop.ui.post.CardMedia
+import com.xblackbytesx.upslop.ui.post.ConfirmDelete
 import com.xblackbytesx.upslop.ui.post.MetaLine
+import com.xblackbytesx.upslop.ui.post.OwnComment
+import com.xblackbytesx.upslop.ui.post.OwnMenu
 import com.xblackbytesx.upslop.ui.post.PostActions
 import com.xblackbytesx.upslop.ui.post.SaveButton
 import com.xblackbytesx.upslop.ui.post.ShareButton
 import com.xblackbytesx.upslop.ui.post.Tag
 import com.xblackbytesx.upslop.ui.post.VotePill
+import com.xblackbytesx.upslop.ui.post.isUser
 import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
@@ -136,6 +140,16 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
     val jump = settings.jumpButton && state.rows.isNotEmpty()
     // Locked and archived threads take no replies (decision 34).
     val canReply = post != null && !post.locked && !post.archived
+    // Your own comments can be edited and deleted (decision 35); deleting asks first.
+    val me = graph.auth.username
+    var deleting by remember { mutableStateOf<String?>(null) }
+    deleting?.let { name ->
+        ConfirmDelete(onDismiss = { deleting = null }) {
+            deleting = null
+            haptics.confirm()
+            vm.delete(name)
+        }
+    }
     // Your reply, once sent: scroll to it (the post, the sort row and "Show all comments" come first).
     LaunchedEffect(state.jumpTo, state.rows) {
         val name = state.jumpTo ?: return@LaunchedEffect
@@ -227,6 +241,14 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
                         when (row) {
                             is CommentRow.Item -> CommentItem(
                                 row, actions, Modifier.animateItem(),
+                                own = if (me != null && row.comment.author.equals(me, ignoreCase = true)) {
+                                    OwnComment(
+                                        onEdit = {
+                                            nav.go(ReplyKey(row.comment.name, null, "", op = post?.author, edit = true, body = row.comment.body))
+                                        },
+                                        onDelete = { deleting = row.comment.name },
+                                    )
+                                } else null,
                                 onReply = if (canReply) {
                                     { nav.go(ReplyKey(row.comment.name, "u/${row.comment.author}", Format.preview(row.comment.body, 400), op = post?.author)) }
                                 } else null,
@@ -356,7 +378,7 @@ private fun Rails(depth: Int) {
 }
 
 @Composable
-private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Modifier, onReply: (() -> Unit)?, onToggle: () -> Unit) {
+private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Modifier, own: OwnComment?, onReply: (() -> Unit)?, onToggle: () -> Unit) {
     val p = Up.palette
     val c = row.comment
     Row(
@@ -377,7 +399,9 @@ private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Mo
                         },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.weight(1f, fill = false)
+                            .clip(Shapes.chip)
+                            .clickable(enabled = isUser(c.author), onClickLabel = "Open u/${c.author}") { actions.openUser(c.author) },
                     )
                     if (c.isSubmitter) Tag("OP", p.up)
                     c.flair?.let { Tag(it, p.inkMuted, filled = true) }
@@ -394,6 +418,7 @@ private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Mo
                         if (onReply != null) ActionIcon(Icons.AutoMirrored.Rounded.Reply, "Reply", p.inkMuted, compact = true, onClick = onReply)
                         SaveButton(c.name, c.saved, actions, compact = true)
                         VotePill(c.name, c.vote, c.score, c.scoreHidden, actions, compact = true)
+                        own?.let { OwnMenu(it) }
                     }
                 }
             }

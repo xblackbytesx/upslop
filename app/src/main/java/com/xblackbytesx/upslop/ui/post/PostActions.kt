@@ -23,6 +23,7 @@ import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.MediaKey
 import com.xblackbytesx.upslop.ui.Nav
 import com.xblackbytesx.upslop.ui.PostKey
+import com.xblackbytesx.upslop.ui.UserKey
 import com.xblackbytesx.upslop.ui.common.RedditLink
 import com.xblackbytesx.upslop.ui.common.openInBrowser
 import com.xblackbytesx.upslop.ui.common.share
@@ -53,11 +54,17 @@ class PostActions(private val graph: AppGraph, private val nav: Nav, private val
 
     fun openSub(name: String) = nav.go(FeedKey(Feed.Sub(name)))
 
+    /** A user's posts and comments (decision 35); deleted accounts have none to show. */
+    fun openUser(name: String) {
+        if (isUser(name)) nav.go(UserKey(name))
+    }
+
     /** Reddit links stay in UpSlop; everything else opens in your browser. */
     fun openLink(url: String) {
         when (val link = RedditLink.parse(url)) {
             is RedditLink.ToFeed -> nav.go(FeedKey(link.feed))
             is RedditLink.ToPost -> nav.go(PostKey(link.postId))
+            is RedditLink.ToUser -> openUser(link.name)
             null -> openInBrowser(context, url)
         }
     }
@@ -71,3 +78,6 @@ fun rememberPostActions(graph: AppGraph): PostActions {
     val context = LocalContext.current
     return remember(graph, nav, context) { PostActions(graph, nav, context) }
 }
+
+/** Whether [name] is an account that can be opened: not "[deleted]" or empty. */
+fun isUser(name: String?): Boolean = !name.isNullOrBlank() && name != "[deleted]" && !name.startsWith("[")
