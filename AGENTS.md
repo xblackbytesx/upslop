@@ -83,7 +83,10 @@ subscriptions, no tracking, no algorithmic feed.
    for), so a change on Reddit shows on the next load. Rate limits,
    sign-in and server errors are never treated as a gone subreddit. Only
    when every name fails does home show the error. A single subreddit or
-   a multireddit still shows Reddit's own answer.
+   a multireddit still shows Reddit's own answer. Amended 2026-12-15
+   (decision 30): a listing that fails for a passing reason no longer
+   fails home; the others show, with a note, and it is tried again on
+   the next page or pull.
 
 5. **Feeds and multireddits (2026-12-13).** The title of the home feed
    opens the feed sheet: your subreddits, your multireddits
@@ -136,7 +139,11 @@ subscriptions, no tracking, no algorithmic feed.
     `x-ratelimit-remaining` and `-reset`; when the window is spent, calls
     wait for the reset instead of being refused. A 429 is shown as
     "slow down", never retried in a loop. The User-Agent follows Reddit's
-    format: `android:<package>:v<version> (by /u/<name>)`.
+    format: `android:<package>:v<version> (by /u/<name>)`. Amended
+    2026-12-15 (decision 30): only waits of up to 30 seconds are waited
+    out, with a countdown under the spinner; a longer one fails at once
+    with the time it ends. A 429 marks the budget spent, so the next
+    calls wait instead of hitting Reddit again.
 
 11. **Card layout (2026-12-13).** The default (and for now only) layout
     is cards: media on top, inset 6 dp with concentric corners (card 20,
@@ -154,7 +161,8 @@ subscriptions, no tracking, no algorithmic feed.
     crosspost without its own media uses its parent's. Redgifs,
     Streamable, imgur albums and YouTube are M3.
 
-13. **Pictures (2026-12-13).** Coil 3 over the shared OkHttp, 25% memory
+13. **Pictures (2026-12-13).** Coil 3 over the shared OkHttp (own
+    dispatcher, no whole-call timeout since decision 30), 25% memory
     cache, 512 MB disk cache. Cards load the smallest Reddit preview at
     least as wide as the screen (two thirds with data saver), never the
     original. The viewer shows the card's copy at once (placeholder
@@ -215,9 +223,10 @@ subscriptions, no tracking, no algorithmic feed.
 18. **Optimistic votes and saves (2026-12-13).** The tap changes the
     screen at once; the request follows; a failure puts it back with a
     message. Each thing has its own Compose state, so a vote recomposes
-    one card. Rapid taps coalesce to the last wanted state. Fresh data
-    from Reddit clears local marks. Archived and locked posts refuse
-    votes with a reject haptic.
+    one card. Rapid taps coalesce to the last wanted state. Archived and
+    locked posts refuse votes with a reject haptic. Amended 2026-12-15
+    (decision 30): fresh data from Reddit no longer clears a mark
+    outright, because Reddit's reads lag behind its writes.
 
 19. **Markdown and comments (2026-12-13).** Reddit Markdown parsed with
     commonmark (GFM tables, strikethrough) plus Reddit spoilers (`>!x!<`,
@@ -370,11 +379,64 @@ subscriptions, no tracking, no algorithmic feed.
       trimmed at launch and every 25 writes. Android may also empty the
       cache folder when storage runs low. Settings > Storage shows the
       size and clears it; signing out clears it.
-    - Home asks for 100 posts per request (one request covers up to 80
-      subreddits) without `sr_detail`; the icons come from your
-      subscription list, so each answer is far smaller.
+    - Home asks without `sr_detail`; the icons come from your
+      subscription list, so each answer is far smaller. Later pages take
+      100 posts per request (one request covers up to 80 subreddits);
+      the first takes 25 per listing (decision 30), which is all the
+      first page can use.
     - No background prefetching: that would spend requests on feeds you
       may never open.
+
+30. **Network resilience (2026-12-15).** Owner report: first loads of
+    home and of new subreddits spun for a long time with no message and
+    failed again and again until tried much later; votes and saves made
+    on a card were gone when the post was opened.
+    - Votes and saves: Reddit's reads lag seconds behind its writes, so
+      the thread fetched on opening a post still said "not voted" and
+      cleared the mark (18). Now a mark stays until Reddit's data agrees
+      with it, or for 10 minutes after the tap (`HOLD_MS`), after which
+      Reddit's answer wins (you may have changed it elsewhere).
+    - Retries: `RedditClient` tries a call up to four times (pauses 1, 3
+      and 7 seconds) when there's no connection, it times out, or Reddit
+      answers 500, 502, 503 or 504. Every call UpSlop makes is safe to
+      repeat: reads, and votes and saves, which set a state. 404, 403,
+      401 and 429 are never retried. A vote that still fails is put back
+      with a message, as before.
+    - Timeouts are per attempt: connect 10 s, read 15 s, whole call 25 s.
+    - Rate limit: see 10. The old rule waited out any reset, up to ten
+      minutes, behind a silent spinner; the likely cause of "spins, then
+      works later".
+    - Saying so: `RedditClient.waiting` names the current wait; spinners
+      on feeds, the load-more footer and threads show it ("Reddit is
+      slow. Trying again (2 of 4)", the rate limit countdown, or after
+      6 seconds "Still waiting for Reddit"). Settings > Storage shows the
+      requests left in Reddit's window.
+    - Home with one listing down (4): the other listings show, with a
+      note; the failed one is tried once per page, not in a loop.
+    - The first request on home asks 25 posts per listing (29).
+    - Media has its own OkHttp dispatcher, so pictures and video never
+      queue the API, and no whole-call timeout, so a long video can
+      finish saving on a slow connection.
+
+31. **Fit or fill in the viewer (2026-12-15).** Owner report: viewer videos
+    looked cropped top and bottom, like CSS `cover`, and stayed cropped
+    with the controls hidden. The layout already asked for fit, and
+    Robolectric measurements confirm it fits every shape from 0.4 to
+    16:9; the crop couldn't be reproduced without a decoder. So the page
+    now sizes the video from the decoded picture
+    (`PresentationState.videoSizeDp`) instead of Reddit's width and
+    height, which only stand in until the first frame.
+    - Fit is the default every time the viewer opens: the whole frame,
+      black bars where the shapes differ.
+    - Fill is asked for: an icon after the speed pill, or a double tap on
+      the video. It covers the screen and crops the overflow (the poster
+      too). It lasts while the viewer is open, so swiping to the next
+      video keeps it; closing the viewer goes back to fit. Not a saved
+      setting, for the same reason as speed (27).
+    - Pictures keep fit plus pinch and double-tap zoom, which already
+      does what fill would.
+    - A double tap waits out the double-tap timeout before a single tap
+      toggles the chrome, as on pictures.
 
 ## Milestones
 

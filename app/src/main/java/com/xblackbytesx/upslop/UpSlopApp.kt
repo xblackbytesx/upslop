@@ -59,6 +59,7 @@ class AppGraph(
     /** Tests point the client at a fake Reddit. */
     apiBase: String = "https://oauth.reddit.com/",
     tokenUrl: String = com.xblackbytesx.upslop.reddit.OAuth.TOKEN,
+    retryDelays: List<Long> = RedditClient.RETRY_DELAYS,
 ) {
     /** App-wide work. A failure in one job is logged, never a crash (release builds strip the log). */
     val scope = CoroutineScope(
@@ -72,9 +73,15 @@ class AppGraph(
 
     /**
      * Pictures and video: redirects allowed (CDNs use them), never a token,
-     * no cookies, the same connection pool and dispatcher as the API.
+     * no cookies. The same connection pool as the API but its own
+     * dispatcher, so a screen full of pictures never queues the posts
+     * themselves; no whole-call timeout, so a long video can finish saving
+     * on a slow connection (decision 30).
      */
     val mediaHttp: OkHttpClient = http.newBuilder()
+        .dispatcher(okhttp3.Dispatcher())
+        .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .addInterceptor { chain ->
@@ -86,7 +93,7 @@ class AppGraph(
 
     val tokenApi = TokenApi(http, ::userAgent, tokenUrl = tokenUrl)
     val auth = Auth(context.noBackupFilesDir, secrets, tokenApi)
-    val client = RedditClient(http, auth, ::userAgent, base = apiBase)
+    val client = RedditClient(http, auth, ::userAgent, base = apiBase, retryDelays = retryDelays)
     val api = RedditApi(client)
 
     val following = Following(api, context.noBackupFilesDir)

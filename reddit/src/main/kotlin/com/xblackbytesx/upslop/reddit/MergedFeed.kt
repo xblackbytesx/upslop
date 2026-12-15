@@ -52,6 +52,14 @@ class MergedFeed(
 
     val exhausted: Boolean get() = sources.all { it.done && it.buffer.isEmpty() }
 
+    /**
+     * Some listings failed in the last [next] for a reason that may pass
+     * (timeout, 5xx, rate limit): the posts shown are from the others, and
+     * the next [next] tries the failed ones again (decision 30).
+     */
+    var incomplete: Boolean = false
+        private set
+
     /** Posts already on screen (from the cache, decision 29): [next] passes over them. */
     fun skip(names: Collection<String>) {
         seen.addAll(names)
@@ -60,25 +68,35 @@ class MergedFeed(
     /** The next [count] posts, or fewer when every source has run out. */
     suspend fun next(count: Int = 25): List<Post> {
         val out = ArrayList<Post>(count)
+        val gaveUp = HashSet<Source>()
+        var error: RedditException? = null
         while (out.size < count) {
-            refill()
+            refill(gaveUp)?.let { error = it }
             val pick = sources.filter { it.buffer.isNotEmpty() }.maxByOrNull { key(it.buffer.first()) } ?: break
             val post = pick.buffer.removeFirst()
             if (seen.add(post.name)) out += post
         }
+        incomplete = gaveUp.isNotEmpty()
+        // Nothing from anywhere: say why rather than show an empty feed.
+        if (out.isEmpty()) error?.let { throw it }
         return out
     }
 
     /**
      * Fetches, in parallel, every source whose buffer ran dry. A combined
      * path Reddit can't find is split and its halves fetched in the next
-     * round, until each bad name is alone and skipped.
+     * round, until each bad name is alone and skipped. With several
+     * sources, one that fails for a passing reason is left out of this
+     * [next] ([gaveUp]) and its error returned; a single source throws.
      */
-    private suspend fun refill() {
+    private suspend fun refill(gaveUp: MutableSet<Source>): RedditException? {
+        var passing: RedditException? = null
         while (true) {
-            val dry = sources.filter { it.buffer.isEmpty() && !it.done }
-            if (dry.isEmpty()) return
-            val failed = coroutineScope {
+            val dry = sources.filter { it.buffer.isEmpty() && !it.done && it !in gaveUp }
+            if (dry.isEmpty()) return passing
+            val several = sources.size > 1
+            // Each fetch touches only its own source; the shared lists are changed after the round.
+            val outcomes = coroutineScope {
                 dry.map { s ->
                     async {
                         try {
@@ -88,12 +106,21 @@ class MergedFeed(
                             if (page.after == null || page.items.isEmpty()) s.done = true
                             null
                         } catch (e: RedditException) {
-                            if (isMissing(e) && totalNames > 1 && namesOf(s.path) != null) s else throw e
+                            when {
+                                isMissing(e) && totalNames > 1 && namesOf(s.path) != null -> s to null
+                                several && e !is SignInRequired -> s to e
+                                else -> throw e
+                            }
                         }
                     }
                 }.awaitAll().filterNotNull()
             }
-            if (failed.isEmpty()) return
+            for ((s, e) in outcomes) if (e != null) {
+                gaveUp += s
+                passing = e
+            }
+            val failed = outcomes.filter { it.second == null }.map { it.first }
+            if (failed.isEmpty()) continue
             for (s in failed) {
                 val at = sources.indexOf(s)
                 sources.removeAt(at)

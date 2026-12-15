@@ -92,6 +92,7 @@ import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
 import com.xblackbytesx.upslop.ui.common.TopBarInsets
+import com.xblackbytesx.upslop.ui.common.WaitingNote
 
 /**
  * A post with its comments (decision 19). Tap a comment to fold its
@@ -177,8 +178,9 @@ fun PostScreen(graph: AppGraph, postId: String) {
                     }
                     when {
                         state.rows.isEmpty() && state.loading -> item(key = "loading") {
-                            Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                            Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(color = Up.palette.brand)
+                                WaitingNote(graph)
                             }
                         }
                         state.rows.isEmpty() && state.error != null -> item(key = "error") {

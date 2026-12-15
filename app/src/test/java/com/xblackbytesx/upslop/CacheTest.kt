@@ -62,7 +62,7 @@ class CacheTest {
         File(context.cacheDir, "content").deleteRecursively()
         val account = StoredAccount(id = "acct", clientId = "abcDEF123_-xyz", username = "tester", sealedRefresh = Base64.getEncoder().encodeToString("RT".toByteArray()))
         File(context.noBackupFilesDir, "account.json").writeText(Wire.json.encodeToString(StoredAccount.serializer(), account))
-        graph = AppGraph(context, FakeCodec, apiBase = server.url("/").toString(), tokenUrl = server.url("/api/v1/access_token").toString())
+        graph = AppGraph(context, FakeCodec, apiBase = server.url("/").toString(), tokenUrl = server.url("/api/v1/access_token").toString(), retryDelays = listOf(1, 1, 1))
     }
 
     @After fun stop() {
@@ -76,7 +76,8 @@ class CacheTest {
     private fun until(what: String, done: () -> Boolean) {
         val end = System.currentTimeMillis() + 10_000
         while (!done()) {
-            shadowOf(Looper.getMainLooper()).idle()
+            // Moves the looper's clock too, so retry pauses on the main thread end (decision 30).
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10))
             if (System.currentTimeMillis() > end) throw AssertionError("timed out waiting for $what")
             Thread.sleep(10)
         }
@@ -102,11 +103,11 @@ class CacheTest {
 
     private fun cached() = written("feeds")
 
-    @Test fun `home asks for big pages without subreddit details, icons come from your list`() {
+    @Test fun `home asks for a small first page without subreddit details, icons come from your list`() {
         val vm = openHome()
         assertTrue(vm.state.value.posts.isNotEmpty())
         val listing = requests.first { it.startsWith("/r/") }
-        assertTrue(listing, listing.contains("limit=100"))
+        assertTrue(listing, listing.contains("limit=25"))
         assertFalse(listing, listing.contains("sr_detail"))
     }
 

@@ -12,13 +12,17 @@ Your subscriptions, beautifully, and nothing else.
   and shown at once, then refreshed in the background with a "New posts"
   pill instead of a jumping list. Fewer API calls, and something to read
   when Reddit is slow.
+- **Patient with Reddit**: slow or failed requests are retried and the
+  wait is spelled out under the spinner; your votes and saves stick even
+  when Reddit is slow to catch up.
 - **Only what you follow.** Home is the posts of your subscriptions, merged
   on the phone. No suggestions, no algorithmic feed.
 - **Multireddits** and every subreddit you follow, one tap away.
 - **Cards** with media on top: pictures, galleries and video play inside
   the app, Reddit video and gifs inline in the feed.
 - **Full-screen viewer** with pinch and double-tap zoom, gallery paging,
-  video controls with playback speed (0.25x to 3x) and drag to dismiss.
+  video controls with playback speed (0.25x to 3x), fit or fill the
+  screen (double tap), and drag to dismiss.
 - **Save to your phone**: pictures, gifs and videos (with their sound), to
   Pictures/UpSlop or a folder you choose. No storage permission.
 - **Full screen** by default, and card pictures at their natural shape,

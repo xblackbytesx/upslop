@@ -81,6 +81,7 @@ import com.xblackbytesx.upslop.reddit.Sort
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.SettingsKey
 import com.xblackbytesx.upslop.ui.common.TopBarInsets
+import com.xblackbytesx.upslop.ui.common.WaitingNote
 import com.xblackbytesx.upslop.ui.post.PostCard
 import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.post.veiled
@@ -222,10 +223,13 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
                             PostCard(post, settings, actions, showSub = shown !is Feed.Sub, modifier = Modifier.animateItem())
                         }
                         item(key = "footer", contentType = "footer") {
-                            Footer(state.loadingMore, state.end, state.error) { vm.loadMore() }
+                            Footer(graph, state.loadingMore, state.end, state.error) { vm.loadMore() }
                         }
                     }
-                    "loading" -> Centered { CircularProgressIndicator(color = Up.palette.brand) }
+                    "loading" -> Centered {
+                        CircularProgressIndicator(color = Up.palette.brand)
+                        WaitingNote(graph)
+                    }
                     "nothing" -> Centered {
                         Message(
                             "You don't follow anything yet",
@@ -350,10 +354,13 @@ private fun FeedTitle(title: String, subtitle: String, onClick: (() -> Unit)?) {
 }
 
 @Composable
-private fun Footer(loadingMore: Boolean, end: Boolean, error: String?, retry: () -> Unit) {
+private fun Footer(graph: AppGraph, loadingMore: Boolean, end: Boolean, error: String?, retry: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
         when {
-            loadingMore -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = Up.palette.brand)
+            loadingMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = Up.palette.brand)
+                WaitingNote(graph)
+            }
             error != null -> TextButton(onClick = retry) { Text("Couldn't load more. Try again") }
             end -> Text("You're all caught up", style = MaterialTheme.typography.labelMedium, color = Up.palette.inkFaint)
         }

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.ContentCache
 import com.xblackbytesx.upslop.data.NsfwMode
+import com.xblackbytesx.upslop.data.Seen
 import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.MergedFeed
 import com.xblackbytesx.upslop.reddit.Post
@@ -142,7 +143,10 @@ class FeedViewModel(
                 graph.posts.put(more)
                 remember(p)
                 _state.update {
-                    it.copy(posts = (it.posts + more).distinctBy { x -> x.name }, loadingMore = false, end = p.exhausted, skipped = skipped())
+                    it.copy(
+                        posts = (it.posts + more).distinctBy { x -> x.name }, loadingMore = false, end = p.exhausted, skipped = skipped(),
+                        notice = if (p.incomplete) PARTIAL else it.notice,
+                    )
                 }
                 save()
             } catch (e: CancellationException) {
@@ -214,8 +218,8 @@ class FeedViewModel(
             if (gen != generation) return
             remember(fresh)
             graph.posts.put(first)
-            // Fresh votes and saves from Reddit replace anything shown locally.
-            graph.interactions.forget(first.map { it.name })
+            // Reddit's votes and saves, unless yours are newer than its answer (decision 30).
+            graph.interactions.reconcile(first.map { Seen(it.name, it.vote, it.saved) })
             val shown = _state.value.posts
             pager = fresh
             if (background && !atTop && shown.isNotEmpty()) {
@@ -224,12 +228,14 @@ class FeedViewModel(
                 // Loading more under the cached list continues from Reddit, past what's already there.
                 fresh.skip(names)
                 _state.update { it.copy(newPosts = first.any { p -> p.name !in names }, skipped = skipped()) }
+                if (fresh.incomplete) _state.update { it.copy(notice = PARTIAL) }
             } else {
                 pending = null
                 _state.update {
                     it.copy(
                         posts = first, loading = false, refreshing = false, end = fresh.exhausted,
                         followsNothing = false, skipped = skipped(), newPosts = false, replaced = it.replaced + 1,
+                        notice = if (fresh.incomplete) PARTIAL else it.notice,
                     )
                 }
                 save()
@@ -269,7 +275,8 @@ class FeedViewModel(
                 val available = names.filterNot { it in skip }
                 if (available.isEmpty()) throw RedditException(404, "Reddit couldn't find any of the subreddits you follow.")
                 MergedFeed(MergedFeed.paths(available), s.sort) { path, after ->
-                    graph.api.posts(path, s.sort, s.time, after, limit = HOME_LIMIT, detail = false)
+                    // The first page needs at most PAGE posts from any one listing: ask for no more, so it comes quickly.
+                    graph.api.posts(path, s.sort, s.time, after, limit = if (after == null) PAGE else HOME_LIMIT, detail = false)
                 }
             }
             is Feed.Sub -> MergedFeed(listOf("/r/${feed.name}"), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
@@ -307,7 +314,9 @@ class FeedViewModel(
     companion object {
         const val PAGE = 25
 
-        /** Posts per request on home: one answer covers up to 80 subreddits, so take Reddit's maximum. */
+        /** Posts per later request on home: one answer covers up to 80 subreddits, so take Reddit's maximum. */
         const val HOME_LIMIT = 100
+
+        const val PARTIAL = "Some of your subreddits didn't load. Scroll down or pull to refresh to try them again."
     }
 }

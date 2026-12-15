@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.ContentCache
+import com.xblackbytesx.upslop.data.Seen
 import com.xblackbytesx.upslop.reddit.CommentNode
 import com.xblackbytesx.upslop.reddit.CommentSort
 import com.xblackbytesx.upslop.reddit.Post
@@ -116,7 +117,8 @@ class PostViewModel(
             val (post, comments) = graph.api.comments(postId, _state.value.sort)
             tree = comments
             post?.let { graph.posts.put(it) }
-            graph.interactions.forget(listOfNotNull(post?.name) + names(comments))
+            // Reddit's votes and saves, unless yours are newer than its answer (decision 30).
+            graph.interactions.reconcile(listOfNotNull(post?.let { Seen(it.name, it.vote, it.saved) }) + seen(comments))
             val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
             val rows = flatten()
             _state.update { it.copy(post = post ?: it.post, postBlocks = blocks, rows = rows, loading = false, error = null) }
@@ -212,9 +214,9 @@ class PostViewModel(
             }
         }
 
-        fun names(nodes: List<CommentNode>): List<String> = nodes.flatMap {
+        fun seen(nodes: List<CommentNode>): List<Seen> = nodes.flatMap {
             when (it) {
-                is CommentNode.Comment -> listOf(it.name) + names(it.replies)
+                is CommentNode.Comment -> listOf(Seen(it.name, it.vote, it.saved)) + seen(it.replies)
                 is CommentNode.More -> emptyList()
             }
         }

@@ -47,6 +47,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.ZoomInMap
+import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -176,6 +180,8 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
     val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
     val zooms = remember { mutableStateMapOf<Int, ZoomState>() }
     var chrome by rememberSaveable { mutableStateOf(true) }
+    // Decision 31: videos fit the screen; fill is asked for, and lasts while the viewer is open.
+    var fill by rememberSaveable { mutableStateOf(false) }
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
     val drag = remember { Animatable(0f) }
@@ -231,14 +237,20 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
                     onDispose { zooms.remove(page) }
                 }
                 if (item.video != null && post != null) {
-                    VideoPage(graph, post, page, item, active = pager.currentPage == page) { chrome = !chrome }
+                    VideoPage(
+                        graph, post, page, item, active = pager.currentPage == page, fill = fill,
+                        onDoubleTap = {
+                            haptics.tick()
+                            fill = !fill
+                        },
+                    ) { chrome = !chrome }
                 } else if (item.picture != null) {
                     ImagePage(post, page, item, item.picture, graph.settings.current.dataSaver, zoom) { chrome = !chrome }
                 }
             }
             AnimatedVisibility(chrome && progress < 0.05f, enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
                 if (post != null) {
-                    Chrome(graph, post, items, pager.currentPage, close)
+                    Chrome(graph, post, items, pager.currentPage, fill, { fill = !fill }, close)
                 } else {
                     PictureChrome(graph, items[pager.currentPage].picture?.source?.url, close)
                 }
@@ -277,7 +289,7 @@ private fun ImagePage(post: Post?, page: Int, item: ViewerItem, picture: Picture
 }
 
 /** Tall pictures fit by height, wide ones by width. */
-private fun Modifier.aspectRatioSafe(aspect: Float) = aspectRatio(aspect, matchHeightConstraintsFirst = aspect < 0.6f)
+internal fun Modifier.aspectRatioSafe(aspect: Float) = aspectRatio(aspect, matchHeightConstraintsFirst = aspect < 0.6f)
 
 /**
  * A video page. It claims the shared player for this video. When the card
@@ -287,7 +299,16 @@ private fun Modifier.aspectRatioSafe(aspect: Float) = aspectRatio(aspect, matchH
  */
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoPage(graph: AppGraph, post: Post, page: Int, item: ViewerItem, active: Boolean, onTap: () -> Unit) {
+private fun VideoPage(
+    graph: AppGraph,
+    post: Post,
+    page: Int,
+    item: ViewerItem,
+    active: Boolean,
+    fill: Boolean,
+    onDoubleTap: () -> Unit,
+    onTap: () -> Unit,
+) {
     val playback = graph.playback
     val video = item.video!!
     val key = videoKey(post, page)
@@ -307,24 +328,30 @@ private fun VideoPage(graph: AppGraph, post: Post, page: Int, item: ViewerItem, 
             claimed = true
         }
     }
+    val playing = active && playback.currentKey == key
+    val presentation = if (playing) rememberPresentationState(playback.player) else null
+    // The decoded picture's own shape once it's known; Reddit's numbers until then.
+    val decoded = presentation?.videoSizeDp?.takeIf { it.width > 0f && it.height > 0f }
+    val aspect = decoded?.let { it.width / it.height } ?: video.aspect
+    val scale = if (fill) ContentScale.Crop else ContentScale.Fit
     Box(
-        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onTap = { onTap() }) },
+        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures(onDoubleTap = { onDoubleTap() }, onTap = { onTap() }) },
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatioSafe(video.aspect).sharedMedia(post, page),
+            (if (fill) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatioSafe(aspect))
+                .clipToBounds()
+                .sharedMedia(post, page),
             contentAlignment = Alignment.Center,
         ) {
             item.picture?.let { poster ->
-                AsyncImage(model = poster.bestFor(LocalWindowInfo.current.containerSize.width).url, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                AsyncImage(model = poster.bestFor(LocalWindowInfo.current.containerSize.width).url, contentDescription = null, contentScale = scale, modifier = Modifier.fillMaxSize())
             }
-            if (active && playback.currentKey == key) {
-                val player = playback.player
-                val presentation = rememberPresentationState(player)
+            if (presentation != null) {
                 PlayerSurface(
-                    player = player,
+                    player = playback.player,
                     surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
-                    modifier = Modifier.resizeWithContentScale(ContentScale.Fit, presentation.videoSizeDp)
+                    modifier = Modifier.resizeWithContentScale(scale, decoded ?: Size(video.width.toFloat(), video.height.toFloat()).takeIf { video.width > 0 && video.height > 0 })
                         .graphicsLayer { alpha = if (presentation.coverSurface) 0f else 1f },
                 )
             }
@@ -337,7 +364,7 @@ private const val OWNER = "viewer"
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun Chrome(graph: AppGraph, post: Post, items: List<ViewerItem>, page: Int, close: () -> Unit) {
+private fun Chrome(graph: AppGraph, post: Post, items: List<ViewerItem>, page: Int, fill: Boolean, onFill: () -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val actions = rememberPostActions(graph)
     val item = items.getOrNull(page)
@@ -369,7 +396,7 @@ private fun Chrome(graph: AppGraph, post: Post, items: List<ViewerItem>, page: I
         ) {
             Text(post.title, style = MaterialTheme.typography.titleMedium, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
             item?.caption?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.85f)) }
-            if (item?.video != null && graph.playback.currentKey == videoKey(post, page)) VideoControls(graph, item.video)
+            if (item?.video != null && graph.playback.currentKey == videoKey(post, page)) VideoControls(graph, item.video, fill, onFill)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 VotePill(post.name, post.vote, post.score, post.scoreHidden, actions, enabled = !post.archived && !post.locked)
                 CommentsChip(post.numComments) { actions.openPost(post) }
@@ -404,7 +431,7 @@ private fun PictureChrome(graph: AppGraph, url: String?, close: () -> Unit) {
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun VideoControls(graph: AppGraph, video: VideoRef) {
+private fun VideoControls(graph: AppGraph, video: VideoRef, fill: Boolean, onFill: () -> Unit) {
     val playback = graph.playback
     val player = playback.player
     val playPause = rememberPlayPauseButtonState(player)
@@ -456,6 +483,16 @@ private fun VideoControls(graph: AppGraph, video: VideoRef) {
         SpeedButton(playback.viewerSpeed, open = speeds) {
             haptics.tick()
             speeds = !speeds
+        }
+        IconButton(onClick = {
+            haptics.tick()
+            onFill()
+        }) {
+            Icon(
+                if (fill) Icons.Rounded.ZoomInMap else Icons.Rounded.ZoomOutMap,
+                if (fill) "Fit to screen" else "Fill the screen",
+                tint = Color.White,
+            )
         }
         if (video.hasAudio && !video.isGif) {
             IconButton(onClick = {

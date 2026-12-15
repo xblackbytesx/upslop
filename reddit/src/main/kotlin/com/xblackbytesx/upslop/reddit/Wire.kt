@@ -27,12 +27,15 @@ object Wire {
      * (decision 9): a redirect could carry the bearer token to another host,
      * and Reddit answers a missing subreddit with one. Media loaders derive
      * their own client from this one with redirects on and no token.
+     *
+     * The timeouts are per attempt: [RedditClient] retries a slow call
+     * (decision 30), so one stuck answer costs 25 seconds, not a minute.
      */
     fun baseClient(): OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(true)

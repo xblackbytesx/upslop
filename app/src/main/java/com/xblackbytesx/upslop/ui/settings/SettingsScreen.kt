@@ -217,6 +217,20 @@ fun SettingsScreen(graph: AppGraph) {
                         cacheBytes = graph.content.size()
                     }
                 }) { Text("Clear") }
+                // Decision 30: whether a long wait was Reddit's limit, at a glance.
+                Label("Reddit requests left")
+                val left = graph.client.remaining
+                val resetIn = graph.client.resetAt - System.currentTimeMillis()
+                Text(
+                    if (left < 0 || resetIn <= 0) "Not counted yet" else "${left.toInt()}, renewed in ${(resetIn + 59_999) / 60_000} min",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Up.palette.ink,
+                )
+                Text(
+                    "Reddit allows your app a number of requests every ten minutes. When they run out, UpSlop shows what it has saved until they're renewed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
             }
             Section("Content") {
                 Label("NSFW posts")
