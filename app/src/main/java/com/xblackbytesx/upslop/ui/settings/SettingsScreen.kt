@@ -60,6 +60,7 @@ import com.xblackbytesx.upslop.Legal
 import com.xblackbytesx.upslop.data.AuthState
 import com.xblackbytesx.upslop.data.Autoplay
 import com.xblackbytesx.upslop.data.CardMediaShape
+import com.xblackbytesx.upslop.data.HomeSource
 import com.xblackbytesx.upslop.data.ConfigBackup
 import com.xblackbytesx.upslop.data.NsfwMode
 import com.xblackbytesx.upslop.data.Settings
@@ -233,6 +234,21 @@ fun SettingsScreen(graph: AppGraph) {
                 )
             }
             Section("Content") {
+                Label("Home")
+                Segments(HomeSource.entries, s.homeSource, {
+                    when (it) {
+                        HomeSource.FRONT_PAGE -> "Front page"
+                        HomeSource.MERGED -> "Merged"
+                    }
+                }) { v -> set { it.copy(homeSource = v) } }
+                Text(
+                    when (s.homeSource) {
+                        HomeSource.FRONT_PAGE -> "Reddit puts home together from what you follow. One quick request, and it can sort by Best."
+                        HomeSource.MERGED -> "UpSlop merges your subreddits itself, sorted across all of them. Slower to load, more requests."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Up.palette.inkMuted,
+                )
                 Label("NSFW posts")
                 Segments(NsfwMode.entries, s.nsfw, {
                     when (it) {

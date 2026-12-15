@@ -142,6 +142,7 @@ class ContentCache(
         fun feedKey(feed: Feed, sort: Sort, time: TimeRange): String {
             val id = when (feed) {
                 is Feed.Following -> "following"
+                is Feed.FrontPage -> "frontpage"
                 is Feed.Sub -> "r_" + feed.name.lowercase()
                 is Feed.Multi -> "m_" + feed.path.lowercase()
             }

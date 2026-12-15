@@ -49,6 +49,7 @@ class FakeReddit(
             path.startsWith("/r/") && path.removePrefix("/r/").substringBefore('/').split('+').any { it in gone } ->
                 MockResponse.Builder().code(404).body("""{"message":"Not Found","error":404}""").build()
             path.startsWith("/r/") || path.startsWith("/user/") -> json(feed())
+            path in FRONT_PAGE -> json(feed())
             path.startsWith("/comments/") -> json(comments())
             path == "/api/vote" || path == "/api/save" || path == "/api/unsave" -> {
                 votes += request.body?.utf8().orEmpty()
@@ -167,3 +168,6 @@ class FakeReddit(
         append('"')
     }
 }
+
+/** Reddit's front page, every sort (decision 32). */
+private val FRONT_PAGE = setOf("/best", "/hot", "/new", "/top", "/rising", "/controversial")

@@ -141,7 +141,7 @@ class MergedFeed(
     private fun key(p: Post): Double = when (sort) {
         Sort.NEW -> p.created.toDouble()
         Sort.TOP, Sort.CONTROVERSIAL -> p.score.toDouble()
-        Sort.HOT, Sort.RISING -> hot(p.score, p.created)
+        Sort.BEST, Sort.HOT, Sort.RISING -> hot(p.score, p.created)
     }
 
     companion object {

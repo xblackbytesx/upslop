@@ -200,9 +200,13 @@ data class Page<T>(val items: List<T>, val after: String?)
 /** What a listing shows. */
 @Serializable
 sealed interface Feed {
-    /** Your subscriptions, merged on the phone (decision 4). Never Reddit's algorithmic home. */
+    /** Your subscriptions, merged on the phone (decision 4): home when Settings say "Merged". */
     @Serializable
     data object Following : Feed
+
+    /** Reddit's own front page, one listing (decision 32): home by default. */
+    @Serializable
+    data object FrontPage : Feed
     @Serializable
     data class Sub(val name: String) : Feed
     @Serializable
@@ -211,6 +215,8 @@ sealed interface Feed {
 
 @Serializable
 enum class Sort(val path: String, val timed: Boolean) {
+    /** The front page only (decision 32); subreddits don't offer it. */
+    BEST("best", false),
     HOT("hot", false),
     NEW("new", false),
     TOP("top", true),

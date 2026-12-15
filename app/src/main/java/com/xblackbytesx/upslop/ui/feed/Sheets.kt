@@ -46,6 +46,7 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -134,6 +135,13 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
     val query = rememberTextFieldState()
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
+    // With the front page as home nothing else may have fetched the list yet (decision 32).
+    LaunchedEffect(Unit) {
+        if (graph.following.snapshot.value.fetchedAt != 0L && !graph.following.isStale) return@LaunchedEffect
+        refreshing = true
+        runCatching { graph.following.refresh() }
+        refreshing = false
+    }
     fun open(feed: Feed) {
         haptics.tick()
         onDismiss()

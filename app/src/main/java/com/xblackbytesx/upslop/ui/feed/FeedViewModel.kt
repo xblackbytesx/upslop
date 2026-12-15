@@ -82,12 +82,19 @@ class FeedViewModel(
 
     private fun initialState(): FeedState {
         val s = graph.settings.current
-        val sort = if (feed is Feed.Following && s.feedSort !in MergedFeed.SORTS) Sort.HOT else s.feedSort
+        val sort = if (s.feedSort !in sorts) Sort.HOT else s.feedSort
         return FeedState(sort = sort, time = s.feedTime)
     }
 
-    /** The sorts this feed offers: a merged feed cannot rank rising or controversial across listings. */
-    val sorts: List<Sort> get() = if (feed is Feed.Following) MergedFeed.SORTS else Sort.entries
+    /**
+     * The sorts this feed offers: a merged feed cannot rank rising or
+     * controversial across listings, and only the front page has Best.
+     */
+    val sorts: List<Sort> get() = when (feed) {
+        is Feed.Following -> MergedFeed.SORTS
+        is Feed.FrontPage -> Sort.entries
+        else -> Sort.entries - Sort.BEST
+    }
 
     /** Pull to refresh: always asks Reddit, and the answer replaces the list. */
     fun refresh() {
@@ -278,6 +285,12 @@ class FeedViewModel(
                     // The first page needs at most PAGE posts from any one listing: ask for no more, so it comes quickly.
                     graph.api.posts(path, s.sort, s.time, after, limit = if (after == null) PAGE else HOME_LIMIT, detail = false)
                 }
+            }
+            // One listing Reddit puts together: no subscription list to wait for, no names to search (decision 32).
+            is Feed.FrontPage -> {
+                // The feeds sheet still lists your subreddits: keep that list fresh beside the posts.
+                if (refreshList || graph.following.isStale) graph.scope.launch { graph.following.refresh() }
+                MergedFeed(listOf(""), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
             }
             is Feed.Sub -> MergedFeed(listOf("/r/${feed.name}"), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
             is Feed.Multi -> MergedFeed(listOf(feed.path), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }

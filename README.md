@@ -15,8 +15,9 @@ Your subscriptions, beautifully, and nothing else.
 - **Patient with Reddit**: slow or failed requests are retried and the
   wait is spelled out under the spinner; your votes and saves stick even
   when Reddit is slow to catch up.
-- **Only what you follow.** Home is the posts of your subscriptions, merged
-  on the phone. No suggestions, no algorithmic feed.
+- **Only what you follow.** Home is Reddit's front page, one quick request.
+  Or switch to Merged in Settings: your subscriptions merged on the phone
+  and sorted there, never anything Reddit picks for you.
 - **Multireddits** and every subreddit you follow, one tap away.
 - **Cards** with media on top: pictures, galleries and video play inside
   the app, Reddit video and gifs inline in the feed.

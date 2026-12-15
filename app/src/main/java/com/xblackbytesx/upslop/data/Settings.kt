@@ -17,6 +17,15 @@ import kotlinx.serialization.Serializable
 
 enum class Autoplay { ALWAYS, WIFI, NEVER }
 
+/** Where home comes from (decision 32). */
+enum class HomeSource {
+    /** Reddit's front page: one quick request, put together by Reddit. */
+    FRONT_PAGE,
+
+    /** Your subreddits merged on the phone (decision 4): slower, but sorted by UpSlop alone. */
+    MERGED,
+}
+
 /** How posts marked NSFW appear (decision 13). */
 enum class NsfwMode { BLUR, SHOW, HIDE }
 
@@ -62,6 +71,7 @@ data class Settings(
     /** Hide the status bar for a little more room (decision 26). The navigation bar stays. */
     val fullScreen: Boolean = true,
     val cardMedia: CardMediaShape = CardMediaShape.NATURAL,
+    val homeSource: HomeSource = HomeSource.FRONT_PAGE,
 )
 
 /** Settings in settings.json, written whole on every change (it is tiny). */

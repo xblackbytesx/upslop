@@ -74,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.Autoplay
+import com.xblackbytesx.upslop.data.HomeSource
 import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.Media
 import com.xblackbytesx.upslop.reddit.Post
@@ -93,17 +94,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
- * A feed of cards. [feed] null is home: your subscriptions, merged
- * (decision 4), with the feed sheet behind the title.
+ * A feed of cards. [feed] null is home: Reddit's front page or your
+ * subscriptions merged here, as Settings say (decisions 4 and 32), with
+ * the feed sheet behind the title.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(graph: AppGraph, feed: Feed?) {
     val isHome = feed == null
-    val shown = feed ?: Feed.Following
+    val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val shown = feed ?: if (settings.homeSource == HomeSource.MERGED) Feed.Following else Feed.FrontPage
     val vm: FeedViewModel = viewModel(key = "feed-$shown") { FeedViewModel(graph, shown) }
     val state by vm.state.collectAsStateWithLifecycle()
-    val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val actions = rememberPostActions(graph)
     val haptics = rememberHaptics()
@@ -332,6 +334,7 @@ private fun kindOf(post: Post): String = when (post.media) {
 
 fun titleOf(feed: Feed): String = when (feed) {
     Feed.Following -> "Your subreddits"
+    Feed.FrontPage -> "Home"
     is Feed.Sub -> if (feed.name.startsWith("u_")) "u/${feed.name.removePrefix("u_")}" else "r/${feed.name}"
     is Feed.Multi -> feed.displayName
 }

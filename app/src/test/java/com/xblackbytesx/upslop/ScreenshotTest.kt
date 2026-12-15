@@ -22,6 +22,7 @@ import coil3.request.allowHardware
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.xblackbytesx.upslop.data.Autoplay
 import com.xblackbytesx.upslop.data.CardMediaShape
+import com.xblackbytesx.upslop.data.HomeSource
 import com.xblackbytesx.upslop.data.StoredAccount
 import com.xblackbytesx.upslop.reddit.Wire
 import com.xblackbytesx.upslop.ui.UpSlopRoot
@@ -170,8 +171,8 @@ class ScreenshotTest {
         settleImages()
         shot("feed-light")
 
-        // The merged feed asks for all four subscriptions in one path, A-Z.
-        assertTrue(reddit.paths.toString(), reddit.paths.any { it == "/r/Android+AskReddit+aww+pics/hot" })
+        // Home is Reddit's front page by default (decision 32).
+        assertTrue(reddit.paths.toString(), reddit.paths.any { it == "/hot" })
 
         rule.onAllNodesWithContentDescription("Upvote").onFirst().performClick()
         waitForApp(what = "the vote to reach Reddit") { reddit.votes.any { it.contains("id=t3_p1") && it.contains("dir=1") } }
@@ -213,8 +214,11 @@ class ScreenshotTest {
         reddit = FakeReddit(gone = setOf("u_deleted_account", "bannedsub")) { server.url("/").toString().trimEnd('/') }
         server.dispatcher = reddit
         start(signedIn = true)
+        graph.settings.update { it.copy(homeSource = HomeSource.MERGED) }
         show()
         waitForText("A quiet lake at dawn")
+        // The merged feed asks for its subscriptions in combined paths, A-Z.
+        assertTrue(reddit.paths.toString(), reddit.paths.any { it.startsWith("/r/Android+AskReddit+") && it.endsWith("/hot") })
         waitForText("Skipped 2 subreddits")
         waitForText("r/bannedsub, u/deleted_account")
         settleImages()
@@ -238,7 +242,7 @@ class ScreenshotTest {
         start(signedIn = true)
         show(ThemeMode.DARK)
         waitForText("A quiet lake at dawn")
-        rule.onNodeWithText("Your subreddits").performClick()
+        rule.onNodeWithText("Home").performClick()
         waitForText("Multireddits")
         shot("feeds-sheet")
         rule.onNodeWithText("Cozy").performClick()

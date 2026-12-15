@@ -86,14 +86,19 @@ subscriptions, no tracking, no algorithmic feed.
    a multireddit still shows Reddit's own answer. Amended 2026-12-15
    (decision 30): a listing that fails for a passing reason no longer
    fails home; the others show, with a note, and it is tried again on
-   the next page or pull.
+   the next page or pull. Amended 2026-12-15 (decision 32): this merged
+   feed is no longer the default home, only the "Merged" choice in
+   Settings.
 
 5. **Feeds and multireddits (2026-12-13).** The title of the home feed
    opens the feed sheet: your subreddits, your multireddits
    (`/api/multi/mine`) and every followed subreddit and profile, filtered
    as you type. A subreddit or multireddit opens as its own screen on top
    of home; home stays your merged feed. Every feed goes through
-   `MergedFeed`; a single subreddit or multi is one path.
+   `MergedFeed`; a single subreddit or multi is one path. Amended
+   2026-12-15 (decision 32): home is the front page or the merged feed,
+   as Settings say, and the sheet fetches the subscription list itself
+   when nothing has yet.
 
 6. **No DI framework; a pure Reddit module (2026-12-13).** `AppGraph` in
    the Application builds the long-lived objects once. Everything that
@@ -437,6 +442,33 @@ subscriptions, no tracking, no algorithmic feed.
       does what fill would.
     - A double tap waits out the double-tap timeout before a single tap
       toggles the chrome, as on pictures.
+
+32. **Home from Reddit's front page by default (2026-12-15).** Owner
+    report: home still slow, the spinner running for a long time, while
+    Infinity for Reddit feels instant. Infinity's home is Reddit's front
+    page: one listing Reddit has already put together for the account.
+    The merged home (4) waits for its slowest combined `/r/a+b+c` path,
+    each up to 80 names that Reddit assembles on every request, plus
+    retries (30) and, the first time, the subscription list. Decision 4
+    avoided the front page because it was believed to mix in
+    recommendations; that was never verified, and as far as known the
+    API's front page holds only what you follow (recommendations are the
+    official app's own feed). Not yet confirmed on the owner's account.
+    - Settings > Content > Home: "Front page" (default) or "Merged". A
+      setting, not an automatic fallback: switching sources behind your
+      back would change what home holds without saying so, and a front
+      page that fails usually means Reddit is failing the merged paths
+      too.
+    - The front page is `Feed.FrontPage`: one path (`/best`, `/hot`, ...)
+      through `MergedFeed`, 25 posts a page with `sr_detail`, cached on
+      its own key (29). It offers every sort plus Best, which only the
+      front page has; subreddits and multis don't list Best. Its title is
+      "Home"; the merged feed keeps "Your subreddits".
+    - The subscription list still feeds the feeds sheet (5): the front
+      page refreshes it beside the posts when stale, never in front of
+      them, and the sheet fetches it on open when nothing has yet.
+    - The merged feed is unchanged: Hot, New and Top across your
+      subscriptions, skipped names, partial home.
 
 ## Milestones
 

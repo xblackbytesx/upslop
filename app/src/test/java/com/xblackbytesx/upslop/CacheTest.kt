@@ -7,6 +7,7 @@ import android.os.Looper
 import com.xblackbytesx.upslop.data.ContentCache
 import com.xblackbytesx.upslop.data.StoredAccount
 import com.xblackbytesx.upslop.reddit.Feed
+import com.xblackbytesx.upslop.reddit.Sort
 import com.xblackbytesx.upslop.reddit.Wire
 import com.xblackbytesx.upslop.ui.comments.PostViewModel
 import com.xblackbytesx.upslop.ui.feed.FeedViewModel
@@ -109,6 +110,20 @@ class CacheTest {
         val listing = requests.first { it.startsWith("/r/") }
         assertTrue(listing, listing.contains("limit=25"))
         assertFalse(listing, listing.contains("sr_detail"))
+    }
+
+    @Test fun `the front page is one listing request, with Best on offer`() {
+        val vm = FeedViewModel(graph, Feed.FrontPage)
+        until("front page") { vm.state.value.posts.isNotEmpty() || vm.state.value.error != null }
+        assertEquals(null, vm.state.value.error)
+        // Your subscription list may refresh beside it, for the feeds sheet; it is never waited for.
+        val side = listOf("/api/v1/access_token", "/img/", "/subreddits/mine/", "/api/multi/mine")
+        val reddit = requests.filterNot { r -> side.any { r.startsWith(it) } }
+        assertEquals(reddit.toString(), 1, reddit.size)
+        assertTrue(reddit[0], reddit[0].startsWith("/hot?"))
+        assertTrue(reddit[0], reddit[0].contains("sr_detail=1"))
+        assertTrue(Sort.BEST in vm.sorts)
+        assertFalse(Sort.BEST in FeedViewModel(graph, Feed.Sub("pics")).sorts)
     }
 
     @Test fun `a fresh cached feed opens without asking Reddit`() {
