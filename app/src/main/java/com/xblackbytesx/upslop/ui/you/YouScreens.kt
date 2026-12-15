@@ -85,6 +85,7 @@ import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.RedditException
 import com.xblackbytesx.upslop.reddit.SignInRequired
 import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.reddit.Subreddit
 import com.xblackbytesx.upslop.reddit.TimeRange
 import com.xblackbytesx.upslop.reddit.UserComment
 import com.xblackbytesx.upslop.reddit.UserItem
@@ -98,6 +99,7 @@ import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import com.xblackbytesx.upslop.ui.common.WaitingNote
 import com.xblackbytesx.upslop.ui.feed.Centered
 import com.xblackbytesx.upslop.ui.feed.Footer
+import com.xblackbytesx.upslop.ui.feed.JoinButton
 import com.xblackbytesx.upslop.ui.feed.Message
 import com.xblackbytesx.upslop.ui.markdown.LinkHandler
 import com.xblackbytesx.upslop.ui.markdown.LocalLinkHandler
@@ -428,6 +430,8 @@ fun UserScreen(graph: AppGraph, name: String) {
     val profile by produceState<UserProfile?>(null, name) { value = runCatching { graph.api.profile(name) }.getOrNull() }
     val own = rememberOwnComments(graph, comments, snackbar)
     val onPosts = tab == UserTab.POSTS
+    val scope = rememberCoroutineScope()
+    val me = graph.auth.username
 
     ListPage(
         graph, "u/$name", if (onPosts) postsState else commentsState, listKey = "$tab-$sort", snackbar = snackbar,
@@ -441,6 +445,15 @@ fun UserScreen(graph: AppGraph, name: String) {
             }
         },
         actions = {
+            // Following someone puts everything they post in your home feed (decision 36).
+            if (me == null || !name.equals(me, ignoreCase = true)) {
+                JoinButton(
+                    graph,
+                    "u_$name",
+                    about = { Subreddit("u_$name", "", profile?.iconUrl, over18 = false, subscribers = 0, type = "user") },
+                    onError = { m -> scope.launch { snackbar.showSnackbar(m) } },
+                )
+            }
             if (onPosts) {
                 Box {
                     IconButton(onClick = { sortOpen = true }) { Icon(Icons.AutoMirrored.Rounded.Sort, "Sort") }

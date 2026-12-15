@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,19 +66,28 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import com.xblackbytesx.upslop.AppGraph
+import com.xblackbytesx.upslop.data.NsfwMode
 import com.xblackbytesx.upslop.reddit.Feed
+import com.xblackbytesx.upslop.reddit.RedditException
 import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.reddit.Subreddit
 import com.xblackbytesx.upslop.reddit.TimeRange
 import com.xblackbytesx.upslop.ui.FeedKey
 import com.xblackbytesx.upslop.ui.HistoryKey
 import com.xblackbytesx.upslop.ui.InboxKey
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.SavedKey
+import com.xblackbytesx.upslop.ui.UserKey
+import com.xblackbytesx.upslop.ui.common.Format
 import com.xblackbytesx.upslop.ui.post.SubIcon
 import com.xblackbytesx.upslop.ui.theme.Motion
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /** Sort, then time range for the sorts that have one. Choosing a sort without a range closes the sheet. */
@@ -131,7 +142,9 @@ fun SortSheet(sort: Sort, time: TimeRange, sorts: List<Sort>, onDismiss: () -> U
 
 /**
  * The feeds you can open (decision 5): your merged subscriptions, your
- * multireddits, and every subreddit you follow, filterable as you type.
+ * multireddits, every subreddit and person you follow, filterable as you
+ * type. Typing also searches Reddit for subreddits to open or join
+ * (decision 36).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,16 +168,48 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
         nav.go(key)
     }
     fun open(feed: Feed) = go(FeedKey(feed))
+    // Reddit's subreddit search, a moment after you stop typing (decision 36).
+    val nsfw = graph.settings.current.nsfw
+    var found by remember { mutableStateOf<List<Subreddit>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { searchTerm(query.text.toString()) }.distinctUntilChanged().collectLatest { term ->
+            searchError = null
+            if (term == null) {
+                found = emptyList()
+                searching = false
+                return@collectLatest
+            }
+            searching = true
+            delay(SEARCH_DELAY_MS)
+            found = try {
+                graph.api.searchSubreddits(term, nsfw != NsfwMode.HIDE).filterNot { nsfw == NsfwMode.HIDE && it.over18 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                searchError = (e as? RedditException)?.message ?: "Couldn't search Reddit."
+                emptyList()
+            }
+            searching = false
+        }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Up.palette.raised, sheetState = fullSheet()) {
         val q = query.text.toString().trim().lowercase()
         val multis = following.multis.filter { q.isEmpty() || it.displayName.lowercase().contains(q) }
-        val subs = following.subreddits.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.title.lowercase().contains(q) }
+        val (people, subs) = following.subreddits
+            .filter { q.isEmpty() || it.name.lowercase().contains(q.removePrefix("u/").removePrefix("r/")) || it.title.lowercase().contains(q) }
+            .partition { it.isProfile }
+        // Results already listed above aren't repeated; one you just joined stays here, as Joined.
+        val listed = subs.mapTo(HashSet()) { it.name.lowercase() }
+        val elsewhere = found.filterNot { it.name.lowercase() in listed }
+        val typedUser = USER_QUERY.find(q)?.groupValues?.get(1)
         Column(Modifier.fillMaxHeight(0.92f)) {
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     state = query,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Find a subreddit or multireddit") },
+                    placeholder = { Text("Find or search subreddits") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
                     lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
                     shape = Shapes.pill,
@@ -190,7 +235,13 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 32.dp)) {
                 if (q.isEmpty()) {
                     item(key = "home") {
-                        FeedRow(Icons.Rounded.Home, "Home", "${following.subreddits.size} subreddits followed") {
+                        val peopleCount = following.subreddits.count { it.isProfile }
+                        val subCount = following.subreddits.size - peopleCount
+                        FeedRow(
+                            Icons.Rounded.Home,
+                            "Home",
+                            "$subCount subreddits" + if (peopleCount > 0) ", $peopleCount ${if (peopleCount == 1) "person" else "people"} followed" else " followed",
+                        ) {
                             haptics.tick()
                             onDismiss()
                         }
@@ -214,23 +265,81 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
                         }
                     }
                 }
+                if (typedUser != null) {
+                    item(key = "typed-user") {
+                        FeedRow(Icons.Rounded.Person, "u/$typedUser", "Open their posts and comments") { go(UserKey(typedUser)) }
+                    }
+                }
+                // People you follow open their profile, where everything they post is (decision 36).
+                if (people.isNotEmpty()) {
+                    item(key = "people-h") { Header("People") }
+                    items(people, key = { "p-" + it.name }) { s ->
+                        SubRow(s, null, onClick = { go(UserKey(s.name.removePrefix("u_"))) })
+                    }
+                }
                 if (subs.isNotEmpty()) {
                     item(key = "subs-h") { Header("Subreddits") }
-                    items(subs, key = { "s-" + it.name }) { s ->
-                        Row(
-                            Modifier.fillMaxWidth().clip(Shapes.chip).clickable { open(Feed.Sub(s.name)) }.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SubIcon(s.name, s.iconUrl, 32)
-                            Spacer(Modifier.width(12.dp))
-                            Text(s.label, style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    items(subs, key = { "s-" + it.name }) { s -> SubRow(s, null, onClick = { open(Feed.Sub(s.name)) }) }
+                }
+                if (searchTerm(query.text.toString()) != null) {
+                    item(key = "found-h") { Header("On Reddit") }
+                    when {
+                        elsewhere.isNotEmpty() -> items(elsewhere, key = { "f-" + it.name }) { s ->
+                            SubRow(
+                                s,
+                                "${Format.count(s.subscribers.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())} members" + if (s.over18) " · NSFW" else "",
+                                onClick = { open(Feed.Sub(s.name)) },
+                            ) { JoinButton(graph, s.name, about = { s }) }
                         }
+                        searching -> item(key = "found-wait") { Note("Searching Reddit") }
+                        else -> item(key = "found-none") { Note(searchError ?: "No other subreddits found.") }
                     }
                 }
             }
         }
     }
 }
+
+/** A subreddit or person in the sheet, with an optional line under the name and a button at the end. */
+@Composable
+private fun SubRow(s: Subreddit, subtitle: String?, onClick: () -> Unit, trailing: (@Composable () -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().clip(Shapes.chip).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SubIcon(s.name, s.iconUrl, 32)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(s.label, style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Up.palette.inkFaint, maxLines = 1) }
+        }
+        trailing?.let {
+            Spacer(Modifier.width(8.dp))
+            it()
+        }
+    }
+}
+
+@Composable
+private fun Note(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = Up.palette.inkFaint,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+    )
+}
+
+/** What to search Reddit for: the typed text without "r/", or null when it's too short or names a person. */
+internal fun searchTerm(typed: String): String? {
+    val t = typed.trim().removePrefix("/").removePrefix("r/")
+    return t.takeIf { it.length >= 2 && !USER_QUERY.matches(typed.trim().lowercase()) }
+}
+
+/** "u/name" typed into the sheet: offered as a profile to open. */
+private val USER_QUERY = Regex("^/?u/([a-z0-9_-]{3,20})$")
+
+private const val SEARCH_DELAY_MS = 400L
 
 @Composable
 private fun Header(text: String) {

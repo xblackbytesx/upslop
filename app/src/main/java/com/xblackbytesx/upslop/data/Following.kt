@@ -53,6 +53,25 @@ class Following(
         fresh
     }
 
+    /** Whether you follow [name] (a subreddit, or "u_<user>" for a person), as far as the list knows. */
+    fun follows(name: String): Boolean = _snapshot.value.subreddits.any { it.name.equals(name, ignoreCase = true) }
+
+    /**
+     * Joins or leaves [sub] on Reddit (decision 36), then changes the list
+     * here so the button, the feeds sheet and the next home load agree
+     * without waiting for a refresh. Throws, changing nothing, on failure.
+     */
+    suspend fun subscribe(sub: Subreddit, on: Boolean) {
+        api.subscribe(sub.name, on)
+        lock.withLock {
+            val now = _snapshot.value
+            val rest = now.subreddits.filterNot { it.name.equals(sub.name, ignoreCase = true) }
+            val next = now.copy(subreddits = (if (on) rest + sub else rest).sortedBy { it.name.lowercase() })
+            _snapshot.value = next
+            AtomicFile.write(file, Wire.json.encodeToString(FollowingSnapshot.serializer(), next))
+        }
+    }
+
     /** The list, fetched first if it was never fetched. */
     suspend fun ensure(): FollowingSnapshot = if (_snapshot.value.fetchedAt == 0L) refresh() else _snapshot.value
 

@@ -574,6 +574,37 @@ subscriptions, no tracking, no algorithmic feed.
       Reddit (with or without the leading slash, not inside a word, a
       path or another link).
 
+36. **Find and join subreddits, follow people (2026-12-15).** Owner
+    request: search for subreddits and subscribe; follow a user so their
+    posts show in home.
+    - Search: typing in the feeds sheet (5) still filters what you
+      follow, and after a 400 ms pause also asks Reddit
+      (`/subreddits/search`, NSFW results only unless NSFW is hidden,
+      13). Results not already listed show under "On Reddit" with
+      members and a Join button; a tap opens the subreddit. Typing
+      `u/name` offers that profile.
+    - Join and leave: a pill button (`JoinButton`) on a subreddit's own
+      feed and on search results; Follow on a profile (35), except your
+      own. `/api/subscribe` (scope `subscribe`, asked for at sign-in, 3)
+      with `sr_name`, where a person is `u_<name>`, as Reddit lists them.
+      Joining sets a state, so it is retried like a vote (30). Leaving
+      doesn't ask: joining again is one tap. On success `Following`
+      changes its list (and `following.json`) at once, so the button,
+      the sheet and the next home load agree without a refresh.
+    - What following a person brings: Reddit's follow only adds what
+      they post on their own profile to your front page, and most people
+      post in subreddits. So home adds each followed person's whole post
+      list (`/user/<name>/submitted`) as its own listing: merged home
+      (4) in place of the `u_name` entry in `/r/a+b` paths, the front
+      page (32) beside Reddit's listing, merged by the sort's key and
+      without repeats. Profiles have no Best or Rising, so those ask for
+      Hot. One request per followed person per page; a person whose
+      account is gone is skipped and named like a gone subreddit (4).
+      The front page knows who you follow from the kept list, so on a
+      fresh install they join from the second load.
+    - The feeds sheet lists followed people under "People"; they open
+      the profile, not the profile-only feed.
+
 ## Milestones
 
 - **M1 Read (built 2026-12-13, device-untested).** Connect with your own
@@ -586,10 +617,12 @@ subscriptions, no tracking, no algorithmic feed.
   multireddits; saved and history lists; user profiles. (Saved, history
   as votes, the inbox with alerts and your scores came early, decision
   33; replying to posts, comments and messages, decision 34; editing
-  and deleting your comments and user profiles, decision 35.)
+  and deleting your comments and user profiles, decision 35; joining
+  subreddits and following people, decision 36.)
 - **M3 Media breadth.** Redgifs, Streamable, imgur albums, YouTube handoff,
   picture in picture. (Saving media to the phone came early, decision 28.)
-- **M4 Find and filter.** Search; keyword, subreddit and flair filters;
+- **M4 Find and filter.** Search (subreddit search came early,
+  decision 36); keyword, subreddit and flair filters;
   hide read posts; Reddit's home and popular feeds as opt-in extras.
 - **M5 Polish and release.** Baseline profile module, more than one
   account, tablets and foldables, public GitHub release.

@@ -210,6 +210,10 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
                     )
                 },
                 actions = {
+                    // A subreddit's own feed can be joined or left from here (decision 36).
+                    if (shown is Feed.Sub && !shown.name.startsWith("u_")) {
+                        JoinButton(graph, shown.name, onError = { m -> scope.launch { snackbar.showSnackbar(m) } })
+                    }
                     IconButton(onClick = {
                         haptics.tick()
                         sheet = "sort"

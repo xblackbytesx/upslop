@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -338,6 +339,52 @@ class ScreenshotTest {
         rule.onNodeWithText("Delete").performClick()
         rule.waitUntilDoesNotExist(hasText("Second, better try", substring = true), 10_000)
         assertEquals(listOf("t1_mine1"), reddit.deletes.toList())
+    }
+
+    /** Decision 36: follow a person from their profile, search and join a subreddit, leave one from its feed. */
+    @Test fun followSearchAndJoin() {
+        reddit = FakeReddit(people = listOf("bob")) { server.url("/").toString().trimEnd('/') }
+        server.dispatcher = reddit
+        start(signedIn = true)
+        // As after a first session: the front page knows who you follow from the list kept on the phone.
+        kotlinx.coroutines.runBlocking { graph.following.refresh() }
+        show()
+        waitForText("A quiet lake at dawn")
+        // The front page brings in everything the people you follow post.
+        waitForApp(what = "bob's posts asked for") { reddit.paths.contains("/user/bob/submitted") }
+
+        rule.onNodeWithText("u/someone_p1").performClick()
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Follow u/someone_p1"), 10_000)
+        rule.onNodeWithContentDescription("Follow u/someone_p1").performClick()
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Unfollow u/someone_p1"), 10_000)
+        assertEquals(listOf("sub:u_someone_p1"), reddit.subscribes.toList())
+        assertTrue(graph.following.follows("u_someone_p1"))
+        settleImages()
+        shot("user-following")
+        rule.onNodeWithContentDescription("Back").performClick()
+
+        waitForText("A quiet lake at dawn")
+        rule.onAllNodesWithText("Home")[0].performClick()
+        waitForText("People")
+        waitForText("u/bob")
+        rule.onNode(hasSetTextAction()).performTextInput("photo")
+        waitForText("On Reddit")
+        waitForText("r/itookapicture")
+        rule.waitUntilAtLeastOneExists(hasText("members", substring = true), 10_000)
+        rule.onNodeWithContentDescription("Join r/itookapicture").performClick()
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Leave r/itookapicture"), 10_000)
+        assertEquals("sub:itookapicture", reddit.subscribes.last())
+        settleImages()
+        shot("feeds-search")
+
+        // The result opens its feed, where it can be left again.
+        rule.onNodeWithText("r/itookapicture").performClick()
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Leave r/itookapicture"), 10_000)
+        waitForText("A quiet lake at dawn")
+        rule.onNodeWithContentDescription("Leave r/itookapicture").performClick()
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Join r/itookapicture"), 10_000)
+        assertEquals("unsub:itookapicture", reddit.subscribes.last())
+        shot("sub-join")
     }
 
     /** Decision 25: the card picture presets, beside feed-light (Natural). */

@@ -108,6 +108,8 @@ class MergedFeed(
                         } catch (e: RedditException) {
                             when {
                                 isMissing(e) && totalNames > 1 && namesOf(s.path) != null -> s to null
+                                // A followed person whose account is gone (decision 36): skipped like a gone subreddit.
+                                isMissing(e) && several && personOf(s.path) != null -> s to null
                                 several && e !is SignInRequired -> s to e
                                 else -> throw e
                             }
@@ -124,6 +126,11 @@ class MergedFeed(
             for (s in failed) {
                 val at = sources.indexOf(s)
                 sources.removeAt(at)
+                val person = personOf(s.path)
+                if (person != null) {
+                    _skipped += "u_$person"
+                    continue
+                }
                 val names = namesOf(s.path)!!
                 if (names.size == 1) {
                     _skipped += names[0]
@@ -181,6 +188,14 @@ class MergedFeed(
         fun namesOf(path: String): List<String>? = SUBREDDITS.find(path.trimEnd('/'))?.groupValues?.get(1)?.split('+')
 
         private fun join(names: List<String>) = "/r/" + names.joinToString("+")
+
+        private val PERSON = Regex("^/user/([^/]+)/submitted$")
+
+        /** Where a followed person's posts are: all of them, not only those on their profile (decision 36). */
+        fun personPath(user: String) = "/user/$user/submitted"
+
+        /** The person in a [personPath], or null for any other path. */
+        fun personOf(path: String): String? = PERSON.find(path)?.groupValues?.get(1)
 
         /** Sorts the merged feed supports: rising and controversial have no comparable key across listings. */
         val SORTS = listOf(Sort.HOT, Sort.NEW, Sort.TOP)

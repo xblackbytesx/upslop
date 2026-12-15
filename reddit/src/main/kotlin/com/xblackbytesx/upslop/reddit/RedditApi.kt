@@ -100,13 +100,40 @@ class RedditApi(val client: RedditClient) {
     suspend fun reply(thing: String, text: String, op: String? = null): Posted =
         Parse.posted(client.post("/api/comment", mapOf("thing_id" to thing, "text" to text), retry = false), op)
 
-    /** [user]'s posts (decision 35). Profiles sort with a parameter, not a path: hot, new, top, controversial. */
-    suspend fun userPosts(user: String, sort: Sort, time: TimeRange, after: String?): Page<Post> = Parse.postListing(
-        client.get(
-            "/user/$user/submitted",
-            mapOf("limit" to "25", "after" to after, "sort" to sort.path, "t" to if (sort.timed) time.param else null, "sr_detail" to "1"),
-        ),
-    )
+    /**
+     * [user]'s posts (decision 35). Profiles sort with a parameter, not a
+     * path, and only by hot, new, top or controversial: best and rising
+     * become hot.
+     */
+    suspend fun userPosts(user: String, sort: Sort, time: TimeRange, after: String?, limit: Int = 25): Page<Post> {
+        val by = if (sort == Sort.BEST || sort == Sort.RISING) Sort.HOT else sort
+        return Parse.postListing(
+            client.get(
+                "/user/$user/submitted",
+                mapOf("limit" to limit.toString(), "after" to after, "sort" to by.path, "t" to if (by.timed) time.param else null, "sr_detail" to "1"),
+            ),
+        )
+    }
+
+    /** Subreddits matching [query], most relevant first (decision 36). */
+    suspend fun searchSubreddits(query: String, nsfw: Boolean): List<Subreddit> = Parse.subredditListing(
+        client.get("/subreddits/search", mapOf("q" to query, "limit" to "25", "include_over_18" to if (nsfw) "on" else null)),
+    ).items
+
+    /** One subreddit's details, for its Join button. */
+    suspend fun subreddit(name: String): Subreddit =
+        client.get("/r/$name/about").obj?.obj("data")?.let(Parse::subreddit) ?: throw RedditException(404, "Not found on Reddit.")
+
+    /**
+     * Joins or leaves [name]: a subreddit, or "u_<user>" to follow or
+     * unfollow a person. A state, so retried like a vote (decision 36).
+     */
+    suspend fun subscribe(name: String, on: Boolean) {
+        client.post(
+            "/api/subscribe",
+            if (on) mapOf("action" to "sub", "sr_name" to name, "skip_initial_defaults" to "true") else mapOf("action" to "unsub", "sr_name" to name),
+        )
+    }
 
     /** [user]'s comments, newest first, each with its post. */
     suspend fun userComments(user: String, after: String?): Page<UserItem> =

@@ -193,7 +193,7 @@ class FeedViewModel(
                 return@launch
             }
             graph.posts.put(posts)
-            if (feed is Feed.Following) subscriptions = graph.following.snapshot.value.subreddits.map { it.name }
+            listed()?.let { subscriptions = it }
             _state.update { it.copy(posts = posts, loading = false, followsNothing = false, skipped = skipped(), replaced = it.replaced + 1) }
             if (clock() - cached.savedAt >= ContentCache.FRESH_MS) first(gen, background = true, refreshList = false)
         }
@@ -281,16 +281,28 @@ class FeedViewModel(
                 val skip = graph.unavailable.current(names)
                 val available = names.filterNot { it in skip }
                 if (available.isEmpty()) throw RedditException(404, "Reddit couldn't find any of the subreddits you follow.")
-                MergedFeed(MergedFeed.paths(available), s.sort) { path, after ->
+                // People you follow come with everything they post, not only their profile's posts (decision 36).
+                val (people, subs) = available.partition { it.startsWith("u_") }
+                MergedFeed(MergedFeed.paths(subs) + people.map { MergedFeed.personPath(it.removePrefix("u_")) }, s.sort) { path, after ->
                     // The first page needs at most PAGE posts from any one listing: ask for no more, so it comes quickly.
-                    graph.api.posts(path, s.sort, s.time, after, limit = if (after == null) PAGE else HOME_LIMIT, detail = false)
+                    val limit = if (after == null) PAGE else HOME_LIMIT
+                    MergedFeed.personOf(path)?.let { graph.api.userPosts(it, s.sort, s.time, after, limit) }
+                        ?: graph.api.posts(path, s.sort, s.time, after, limit = limit, detail = false)
                 }
             }
             // One listing Reddit puts together: no subscription list to wait for, no names to search (decision 32).
             is Feed.FrontPage -> {
                 // The feeds sheet still lists your subreddits: keep that list fresh beside the posts.
                 if (refreshList || graph.following.isStale) graph.scope.launch { graph.following.refresh() }
-                MergedFeed(listOf(""), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
+                // Reddit's front page shows only what people you follow post on their profile; their other posts are added here (decision 36).
+                val people = listed().orEmpty()
+                subscriptions = people
+                val skip = graph.unavailable.current(people)
+                val paths = listOf("") + people.filterNot { it in skip }.map { MergedFeed.personPath(it.removePrefix("u_")) }
+                MergedFeed(paths, s.sort) { path, after ->
+                    MergedFeed.personOf(path)?.let { graph.api.userPosts(it, s.sort, s.time, after, if (after == null) PAGE else 25) }
+                        ?: graph.api.posts(path, s.sort, s.time, after)
+                }
             }
             is Feed.Sub -> MergedFeed(listOf("/r/${feed.name}"), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
             is Feed.Multi -> MergedFeed(listOf(feed.path), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
@@ -308,12 +320,26 @@ class FeedViewModel(
         graph.scope.launch { graph.content.putFeed(feed, s.sort, s.time, posts) }
     }
 
+    /**
+     * The names this feed is built from and can skip: everything you
+     * follow on merged home, the people you follow on the front page
+     * (decision 36), nothing elsewhere.
+     */
+    private fun listed(): List<String>? {
+        val subs = graph.following.snapshot.value.subreddits
+        return when (feed) {
+            is Feed.Following -> subs.map { it.name }
+            is Feed.FrontPage -> subs.filter { it.isProfile }.map { it.name }
+            else -> null
+        }
+    }
+
     private fun remember(pager: MergedFeed) {
-        if (feed is Feed.Following) graph.unavailable.add(pager.skipped, subscriptions)
+        if (feed is Feed.Following || feed is Feed.FrontPage) graph.unavailable.add(pager.skipped, subscriptions)
     }
 
     private fun skipped(): List<String> =
-        if (feed is Feed.Following) graph.unavailable.current(subscriptions).sortedBy { it.lowercase() } else emptyList()
+        if (feed is Feed.Following || feed is Feed.FrontPage) graph.unavailable.current(subscriptions).sortedBy { it.lowercase() } else emptyList()
 
     private fun filter(posts: List<Post>): List<Post> =
         if (graph.settings.current.nsfw == NsfwMode.HIDE) posts.filterNot { it.over18 } else posts

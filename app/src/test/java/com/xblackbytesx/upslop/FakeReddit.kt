@@ -30,6 +30,8 @@ object FakeCodec : SecretCodec {
 class FakeReddit(
     /** Subscriptions that are gone: like Reddit, any combined listing naming one answers 404. */
     private val gone: Set<String> = emptySet(),
+    /** People you follow (decision 36), listed among the subscriptions as "u_<name>". */
+    private val people: List<String> = emptyList(),
     private val base: () -> String,
 ) : Dispatcher() {
     val votes = CopyOnWriteArrayList<String>()
@@ -47,6 +49,9 @@ class FakeReddit(
     val edits = CopyOnWriteArrayList<String>()
     val deletes = CopyOnWriteArrayList<String>()
 
+    /** Joins and leaves (decision 36), as "sub:<name>" and "unsub:<name>". */
+    val subscribes = CopyOnWriteArrayList<String>()
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         paths += path
@@ -61,6 +66,17 @@ class FakeReddit(
             path.startsWith("/r/") && path.removePrefix("/r/").substringBefore('/').split('+').any { it in gone } ->
                 MockResponse.Builder().code(404).body("""{"message":"Not Found","error":404}""").build()
             path == "/user/tester/saved" || path == "/user/tester/overview" -> json(saved())
+            path.startsWith("/user/") && path.endsWith("/submitted") && "u_" + path.split('/')[2] in gone ->
+                MockResponse.Builder().code(404).body("{}").build()
+            path == "/subreddits/search" -> json(
+                """{"kind":"Listing","data":{"after":null,"children":[${sub("itookapicture", "I took a picture", 2_400_000)},${sub("pics", "Pictures")}]}}""",
+            )
+            path == "/api/subscribe" -> {
+                val form = form(request)
+                subscribes += form["action"] + ":" + form["sr_name"]
+                json("{}")
+            }
+            path.startsWith("/r/") && path.endsWith("/about") -> json(sub(path.split('/')[2], "About"))
             path.endsWith("/about") && path.startsWith("/user/") ->
                 json("""{"kind":"t2","data":{"name":"${path.removePrefix("/user/").substringBefore('/')}","link_karma":12000,"comment_karma":3456,"created_utc":1420070400.0,"icon_img":""}}""")
             path.endsWith("/comments") && path.startsWith("/user/") -> json(saved())
@@ -125,11 +141,13 @@ class FakeReddit(
 
     private fun img(name: String) = "${base()}/img/$name.png"
 
+    private fun sub(name: String, title: String, members: Int = 1000) =
+        """{"kind":"t5","data":{"display_name":"$name","title":"$title","subscribers":$members,"over18":false,
+        "subreddit_type":"${if (name.startsWith("u_")) "user" else "public"}","community_icon":"","icon_img":""}}"""
+
     private fun subs(): String {
-        fun sub(name: String, title: String) =
-            """{"kind":"t5","data":{"display_name":"$name","title":"$title","subscribers":1000,"over18":false,"subreddit_type":"public","community_icon":"","icon_img":""}}"""
         val all = listOf(sub("pics", "Pictures"), sub("aww", "Aww"), sub("AskReddit", "Ask"), sub("Android", "Android")) +
-            gone.map { sub(it, it) }
+            gone.map { sub(it, it) } + people.map { sub("u_$it", it) }
         return """{"kind":"Listing","data":{"after":null,"children":[${all.joinToString(",")}]}}"""
     }
 

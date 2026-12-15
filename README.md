@@ -25,7 +25,10 @@ Your subscriptions, beautifully, and nothing else.
 - **Reply** to posts, comments and messages, with a Markdown preview.
   Drafts are kept until you send. Edit or delete your own comments.
 - **Profiles.** Tap any username, or a u/name in a comment, for that
-  user's posts and comments.
+  user's posts and comments. Follow them and everything they post shows
+  in your home feed.
+- **Find subreddits.** Search Reddit from the feeds list and join with
+  one tap; leave from the subreddit's own page.
 - **Cards** with media on top: pictures, galleries and video play inside
   the app, Reddit video and gifs inline in the feed.
 - **Full-screen viewer** with pinch and double-tap zoom, gallery paging,
