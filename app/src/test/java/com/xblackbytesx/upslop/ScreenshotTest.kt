@@ -5,6 +5,9 @@ package com.xblackbytesx.upslop
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -15,8 +18,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.performTextInput
 import coil3.SingletonImageLoader
 import coil3.request.allowHardware
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -30,11 +32,12 @@ import com.xblackbytesx.upslop.ui.theme.LocalHapticsEnabled
 import com.xblackbytesx.upslop.ui.theme.ThemeMode
 import com.xblackbytesx.upslop.ui.theme.UpSlopTheme
 import java.io.File
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
-import java.util.Base64
 import mockwebserver3.MockWebServer
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -223,6 +226,75 @@ class ScreenshotTest {
         waitForText("r/bannedsub, u/deleted_account")
         settleImages()
         shot("feed-skipped")
+    }
+
+    /** Decision 33: the inbox badge and page, a reply opened at the reply, your scores, saved and history. */
+    @Test fun inboxSavedAndHistory() {
+        start(signedIn = true)
+        show()
+        waitForText("A quiet lake at dawn")
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Inbox, 2 unread"), 10_000)
+        rule.onNodeWithContentDescription("Inbox, 2 unread").performClick()
+        waitForText("u/carol replied to your comment")
+        waitForText("u/frank: Your lake photo")
+        shot("inbox")
+        rule.onNodeWithText("u/carol replied to your comment").performClick()
+        waitForApp(what = "the reply marked read") { reddit.reads.any { it.contains("t1_r1") } }
+        waitForText("Show all comments")
+        assertTrue(reddit.paths.toString(), reddit.paths.contains("/comments/p2"))
+        rule.onNodeWithContentDescription("Back").performClick()
+        rule.onNodeWithText("Your scores").performClick()
+        waitForText("My monstera grew a new leaf")
+        rule.onNodeWithContentDescription("Back").performClick()
+
+        waitForText("A quiet lake at dawn")
+        rule.onNodeWithText("Home").performClick()
+        rule.onNodeWithText("Saved").performClick()
+        waitForText("My monstera grew a new leaf")
+        settleImages()
+        shot("saved")
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitForText("A quiet lake at dawn")
+        rule.onNodeWithText("Home").performClick()
+        rule.onNodeWithText("History").performClick()
+        waitForText("Downvoted")
+        waitForText("Two very serious guard cats")
+        assertTrue(reddit.paths.toString(), reddit.paths.contains("/user/tester/upvoted"))
+    }
+
+    /** Decision 34: reply to a comment with a preview, see it in the thread; reply to a message from the inbox. */
+    @Test fun replyToCommentAndMessage() {
+        start(signedIn = true)
+        show()
+        waitForText("What small thing made your week better?")
+        rule.onNodeWithText("What small thing made your week better?").performClick()
+        waitForText("The little one on the corner")
+        // The post's own Reply comes first, then one per comment: c1, then c2 (the submitter's).
+        rule.onAllNodesWithContentDescription("Reply")[2].performClick()
+        waitForText("to u/someone_p2")
+        rule.onNode(hasSetTextAction()).performTextInput("Thanks! I'll be there at **nine** sharp.")
+        rule.onNodeWithText("Preview").performClick()
+        waitForText("Thanks! I'll be there at nine sharp.")
+        shot("reply-preview")
+        rule.onNodeWithContentDescription("Send").performClick()
+        waitForApp(what = "the reply to reach Reddit") { reddit.replies.isNotEmpty() }
+        assertEquals("t1_c2: Thanks! I'll be there at **nine** sharp.", reddit.replies.single())
+        waitForText("Thanks! I'll be there at nine sharp.")
+        settleImages()
+        shot("reply-in-thread")
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitForText("A quiet lake at dawn")
+        rule.waitUntilAtLeastOneExists(hasContentDescription("Inbox, 2 unread"), 10_000)
+        rule.onNodeWithContentDescription("Inbox, 2 unread").performClick()
+        waitForText("u/frank: Your lake photo")
+        rule.onNodeWithContentDescription("Reply to u/frank").performClick()
+        waitForText("Could I use your lake photo")
+        rule.onNode(hasSetTextAction()).performTextInput("Of course, go ahead.")
+        rule.onNodeWithContentDescription("Send").performClick()
+        waitForText("Reply sent")
+        assertEquals("t4_m1: Of course, go ahead.", reddit.replies.last())
+        waitForApp(what = "the message marked read") { reddit.reads.any { it.contains("t4_m1") } }
     }
 
     /** Decision 25: the card picture presets, beside feed-light (Natural). */

@@ -35,6 +35,14 @@ class FakeReddit(
     val votes = CopyOnWriteArrayList<String>()
     val paths = CopyOnWriteArrayList<String>()
 
+    /** Inbox entries (decision 33) by id; [unread] ids are new. Tests add entries and read them. */
+    val inbox = CopyOnWriteArrayList(listOf("r1", "r2", "m1"))
+    val unread = CopyOnWriteArrayList(listOf("r1", "m1"))
+    val reads = CopyOnWriteArrayList<String>()
+
+    /** Replies sent (decision 34), as "thing_id: text". */
+    val replies = CopyOnWriteArrayList<String>()
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         paths += path
@@ -48,6 +56,32 @@ class FakeReddit(
             path.startsWith("/img/") -> image(path.removePrefix("/img/").removeSuffix(".png"))
             path.startsWith("/r/") && path.removePrefix("/r/").substringBefore('/').split('+').any { it in gone } ->
                 MockResponse.Builder().code(404).body("""{"message":"Not Found","error":404}""").build()
+            path == "/user/tester/saved" || path == "/user/tester/overview" -> json(saved())
+            path == "/message/inbox" -> json(inboxListing(inbox))
+            path == "/message/unread" -> json(inboxListing(inbox.filter { it in unread }))
+            path == "/api/comment" -> {
+                val form = request.body?.utf8().orEmpty().split('&').associate {
+                    java.net.URLDecoder.decode(it.substringBefore('='), "UTF-8") to java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8")
+                }
+                val parent = form["thing_id"].orEmpty()
+                val text = form["text"].orEmpty()
+                replies += "$parent: $text"
+                val id = "mine${replies.size}"
+                if (parent.startsWith("t4_")) {
+                    json("""{"json":{"errors":[],"data":{"things":[{"kind":"t4","data":{"id":"$id","name":"t4_$id"}}]}}}""")
+                } else {
+                    json("""{"json":{"errors":[],"data":{"things":[{"kind":"t1","data":{"id":"$id","name":"t1_$id","parent_id":"$parent",
+                        "author":"tester","body":${quote(text)},"score":1,"likes":true,"saved":false,
+                        "created_utc":${System.currentTimeMillis() / 1000},"depth":0}}]}}}""")
+                }
+            }
+            path == "/api/read_message" || path == "/api/read_all_messages" -> {
+                val body = request.body?.utf8().orEmpty()
+                reads += path + "?" + body
+                if (path.endsWith("all_messages")) unread.clear()
+                else java.net.URLDecoder.decode(body.substringAfter("id="), "UTF-8").split(',').forEach { unread.remove(it.substringAfter('_')) }
+                json("{}")
+            }
             path.startsWith("/r/") || path.startsWith("/user/") -> json(feed())
             path in FRONT_PAGE -> json(feed())
             path.startsWith("/comments/") -> json(comments())
@@ -107,6 +141,31 @@ class FakeReddit(
                 """,${picture("nsfw", 1000, 1000)},"is_self":false,"post_hint":"image","url":"https://i.redd.it/nsfw.jpg","domain":"i.redd.it"""", nsfw = true, score = 77),
         )
         return """{"kind":"Listing","data":{"after":null,"children":[${posts.joinToString(",")}]}}"""
+    }
+
+    /** A saved post and a saved comment. */
+    fun saved(): String {
+        val comment = """{"kind":"t1","data":{"id":"c4","name":"t1_c4","author":"plantparent","body":"My monstera grew a new leaf. I said **hi** to it.",
+            "score":455,"likes":null,"saved":true,"created_utc":${System.currentTimeMillis() / 1000 - 7200},"subreddit":"AskReddit",
+            "link_id":"t3_p2","link_title":"What small thing made your week better?"}}"""
+        val post = post("p1", "pics", "A quiet lake at dawn, shot on a phone",
+            """,${picture("lake", 1200, 800)},"is_self":false,"post_hint":"image","url":"https://i.redd.it/lake.jpg","domain":"i.redd.it","saved":true""")
+        return """{"kind":"Listing","data":{"after":null,"children":[$comment,$post]}}"""
+    }
+
+    private fun inboxListing(ids: List<String>): String {
+        val now = System.currentTimeMillis() / 1000
+        fun entry(id: String): String = when {
+            id.startsWith("m") -> """{"kind":"t4","data":{"id":"$id","name":"t4_$id","author":"frank","subject":"Your lake photo",
+                "body":"Hi! Could I use your **lake photo** for our club newsletter?","new":${id in unread},"created_utc":${now - 1800}}}"""
+            id == "r2" -> """{"kind":"t1","data":{"id":"$id","name":"t1_$id","author":"dave","subject":"post reply","type":"post_reply",
+                "body":"Lovely light in this one.","context":"/r/pics/comments/p1/x/$id/?context=3","link_title":"A quiet lake at dawn, shot on a phone",
+                "subreddit":"pics","new":${id in unread},"created_utc":${now - 86400}}}"""
+            else -> """{"kind":"t1","data":{"id":"$id","name":"t1_$id","author":"carol","subject":"comment reply","type":"comment_reply",
+                "body":"Same here, the one on the corner is the best.","context":"/r/AskReddit/comments/p2/x/$id/?context=3",
+                "link_title":"What small thing made your week better?","subreddit":"AskReddit","new":${id in unread},"created_utc":${now - 600}}}"""
+        }
+        return """{"kind":"Listing","data":{"after":null,"children":[${ids.joinToString(",") { entry(it) }}]}}"""
     }
 
     fun comments(): String {

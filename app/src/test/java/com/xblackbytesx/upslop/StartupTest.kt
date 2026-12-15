@@ -38,7 +38,14 @@ class StartupTest {
         val requested = info.requestedPermissions.orEmpty().toSet()
         assertTrue(Manifest.permission.INTERNET in requested)
         assertTrue(Manifest.permission.ACCESS_NETWORK_STATE in requested)
-        val unexpected = requested - setOf(Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE) -
+        val allowed = setOf(
+            Manifest.permission.INTERNET,
+            Manifest.permission.ACCESS_NETWORK_STATE,
+            // Inbox alerts (decision 33).
+            Manifest.permission.POST_NOTIFICATIONS,
+            Manifest.permission.RECEIVE_BOOT_COMPLETED,
+        )
+        val unexpected = requested - allowed -
             // Added by androidx (profileinstaller, core) for their own receivers.
             requested.filter { it.endsWith(".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION") }.toSet()
         assertEquals(emptySet<String>(), unexpected)

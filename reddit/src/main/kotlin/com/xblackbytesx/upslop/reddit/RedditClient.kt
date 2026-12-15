@@ -69,9 +69,14 @@ class RedditClient(
     val waiting: StateFlow<Waiting?> = _waiting.asStateFlow()
 
     suspend fun get(path: String, params: Map<String, String?> = emptyMap()): JsonElement =
-        send(path) { url -> Request.Builder().url(url(path, params, url)).get() }
+        send(path, retry = true) { url -> Request.Builder().url(url(path, params, url)).get() }
 
-    suspend fun post(path: String, form: Map<String, String>): JsonElement = send(path) { url ->
+    /**
+     * [retry] false for a write that must not happen twice, such as a new
+     * comment (decision 34): one attempt, and an error that says when it
+     * may have gone through anyway.
+     */
+    suspend fun post(path: String, form: Map<String, String>, retry: Boolean = true): JsonElement = send(path, retry) { url ->
         val body = FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build()
         Request.Builder().url(url(path, mapOf("api_type" to "json"), url)).post(body)
     }
@@ -85,8 +90,8 @@ class RedditClient(
         return b.build()
     }
 
-    private suspend fun send(path: String, build: (HttpUrl) -> Request.Builder): JsonElement {
-        val attempts = retryDelays.size + 1
+    private suspend fun send(path: String, retry: Boolean, build: (HttpUrl) -> Request.Builder): JsonElement {
+        val attempts = if (retry) retryDelays.size + 1 else 1
         var attempt = 1
         while (true) {
             try {
@@ -96,6 +101,8 @@ class RedditClient(
             } catch (e: Transient) {
                 if (attempt >= attempts) {
                     clearWaiting()
+                    // Without a connection nothing left the phone; a timeout or a 5xx may have come after Reddit took it.
+                    if (!retry && e.reason != NO_CONNECTION) throw RedditException(e.status, MAYBE_SENT)
                     throw RedditException(e.status, e.message ?: "Can't reach Reddit.")
                 }
                 _waiting.value = Waiting.Retrying(e.reason, attempt + 1, attempts)
@@ -167,7 +174,7 @@ class RedditClient(
     }
 
     private fun offline(e: IOException): Transient = when (e) {
-        is UnknownHostException -> Transient(0, "No connection", "Can't reach Reddit. Check your connection.")
+        is UnknownHostException, is java.net.ConnectException -> Transient(0, NO_CONNECTION, "Can't reach Reddit. Check your connection.")
         is SocketTimeoutException -> Transient(0, "Reddit is slow", "Reddit didn't answer in time. Try again.")
         else -> if (e.message == "timeout") {
             Transient(0, "Reddit is slow", "Reddit didn't answer in time. Try again.")
@@ -214,6 +221,9 @@ class RedditClient(
     }
 
     companion object {
+        private const val NO_CONNECTION = "No connection"
+        const val MAYBE_SENT = "Reddit didn't confirm it. It may have gone through anyway: check before sending again."
+
         /** Pauses before the second, third and fourth attempt. */
         val RETRY_DELAYS = listOf(1_000L, 3_000L, 7_000L)
 

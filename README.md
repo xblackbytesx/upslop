@@ -19,6 +19,11 @@ Your subscriptions, beautifully, and nothing else.
   Or switch to Merged in Settings: your subscriptions merged on the phone
   and sorted there, never anything Reddit picks for you.
 - **Multireddits** and every subreddit you follow, one tap away.
+- **Saved, History and Inbox.** Everything you saved, the posts you voted
+  on, and replies, mentions and messages with a notification, checked
+  in the background without Google services. Your posts' scores too.
+- **Reply** to posts, comments and messages, with a Markdown preview.
+  Drafts are kept until you send.
 - **Cards** with media on top: pictures, galleries and video play inside
   the app, Reddit video and gifs inline in the feed.
 - **Full-screen viewer** with pinch and double-tap zoom, gallery paging,

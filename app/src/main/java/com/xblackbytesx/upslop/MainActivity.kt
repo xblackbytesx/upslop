@@ -14,6 +14,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.reddit.OAuth
 import com.xblackbytesx.upslop.ui.UpSlopRoot
 import com.xblackbytesx.upslop.ui.theme.LocalHapticsEnabled
@@ -70,6 +71,11 @@ class MainActivity : ComponentActivity() {
      * a link that is not the answer to our own sign-in does nothing.
      */
     private fun handle(intent: Intent?) {
+        // The inbox notification (decision 33).
+        if (intent?.action == SystemInboxNotifier.ACTION_OPEN_INBOX) {
+            graph.openInbox.value = true
+            return
+        }
         val uri = intent?.data ?: return
         if (intent.action != Intent.ACTION_VIEW || uri.scheme != OAuth.SCHEME) return
         val graph = graph

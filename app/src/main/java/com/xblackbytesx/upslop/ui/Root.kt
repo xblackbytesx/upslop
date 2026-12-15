@@ -35,6 +35,7 @@ import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.ui.comments.PostScreen
 import com.xblackbytesx.upslop.ui.connect.ConnectScreen
 import com.xblackbytesx.upslop.ui.feed.FeedScreen
+import com.xblackbytesx.upslop.ui.reply.ReplyScreen
 import com.xblackbytesx.upslop.ui.settings.LicenseTextScreen
 import com.xblackbytesx.upslop.ui.settings.LicensesScreen
 import com.xblackbytesx.upslop.ui.settings.SettingsScreen
@@ -42,6 +43,9 @@ import com.xblackbytesx.upslop.ui.theme.Motion
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.viewer.MediaViewer
 import com.xblackbytesx.upslop.ui.viewer.PictureViewer
+import com.xblackbytesx.upslop.ui.you.HistoryScreen
+import com.xblackbytesx.upslop.ui.you.InboxScreen
+import com.xblackbytesx.upslop.ui.you.SavedScreen
 import kotlinx.serialization.Serializable
 
 // Screens (decision 7). The back stack is plain state: predictive back,
@@ -51,11 +55,21 @@ import kotlinx.serialization.Serializable
 @Serializable data object HomeKey : NavKey
 /** A subreddit or multireddit opened from a card or the sheet. */
 @Serializable data class FeedKey(val feed: Feed) : NavKey
-@Serializable data class PostKey(val postId: String) : NavKey
+/** [comment] opens the thread at that comment, with a few parents (decision 33). */
+@Serializable data class PostKey(val postId: String, val comment: String? = null) : NavKey
 /** Full-screen media of a post; [index] is the gallery page. */
 @Serializable data class MediaKey(val postName: String, val index: Int = 0) : NavKey
 /** One picture or gif from a comment's text (decision 22). */
 @Serializable data class PictureKey(val url: String, val placeholder: String?, val width: Int, val height: Int) : NavKey
+// Lists Reddit keeps for your account (decision 33).
+@Serializable data object SavedKey : NavKey
+@Serializable data object HistoryKey : NavKey
+@Serializable data object InboxKey : NavKey
+/**
+ * Writing a reply (decision 34) to [parent] (t3, t1 or t4). [to] and
+ * [quote] say what you answer; [op] is the thread's author, if known.
+ */
+@Serializable data class ReplyKey(val parent: String, val to: String?, val quote: String, val op: String? = null) : NavKey
 @Serializable data object SettingsKey : NavKey
 @Serializable data object LicensesKey : NavKey
 @Serializable data class LicenseTextKey(val license: String) : NavKey
@@ -97,6 +111,13 @@ fun UpSlopRoot(graph: AppGraph) {
         if (signedIn && top == ConnectKey) nav.reset(HomeKey)
         if (!signedIn && top != ConnectKey) nav.reset(ConnectKey)
     }
+    // The inbox notification (decision 33): on top of whatever is open, once.
+    val openInbox by graph.openInbox.collectAsStateWithLifecycle()
+    LaunchedEffect(openInbox, signedIn) {
+        if (!openInbox || !signedIn) return@LaunchedEffect
+        graph.openInbox.value = false
+        if (stack.lastOrNull() != InboxKey) nav.go(InboxKey)
+    }
     SharedTransitionLayout(Modifier.fillMaxSize().background(Up.palette.background)) {
         CompositionLocalProvider(LocalNav provides nav, LocalSharedScope provides this) {
             NavDisplay(
@@ -124,9 +145,13 @@ fun UpSlopRoot(graph: AppGraph) {
                     entry<ConnectKey> { ConnectScreen(graph) }
                     entry<HomeKey> { FeedScreen(graph, feed = null) }
                     entry<FeedKey> { key -> FeedScreen(graph, feed = key.feed) }
-                    entry<PostKey> { key -> PostScreen(graph, key.postId) }
+                    entry<PostKey> { key -> PostScreen(graph, key.postId, key.comment) }
                     entry<MediaKey>(metadata = viewerTransitions) { key -> MediaViewer(graph, key.postName, key.index) }
                     entry<PictureKey>(metadata = viewerTransitions) { key -> PictureViewer(graph, key.url, key.placeholder, key.width, key.height) }
+                    entry<SavedKey> { SavedScreen(graph) }
+                    entry<HistoryKey> { HistoryScreen(graph) }
+                    entry<InboxKey> { InboxScreen(graph) }
+                    entry<ReplyKey> { key -> ReplyScreen(graph, key) }
                     entry<SettingsKey> { SettingsScreen(graph) }
                     entry<LicensesKey> { LicensesScreen() }
                     entry<LicenseTextKey> { key -> LicenseTextScreen(key.license) }

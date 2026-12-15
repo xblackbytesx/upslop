@@ -72,6 +72,8 @@ data class Settings(
     val fullScreen: Boolean = true,
     val cardMedia: CardMediaShape = CardMediaShape.NATURAL,
     val homeSource: HomeSource = HomeSource.FRONT_PAGE,
+    /** Check the inbox in the background and notify of new entries (decision 33). */
+    val inboxAlerts: Boolean = true,
 )
 
 /** Settings in settings.json, written whole on every change (it is tiny). */

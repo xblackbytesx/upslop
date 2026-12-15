@@ -3,6 +3,9 @@
 
 package com.xblackbytesx.upslop.ui.feed
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -37,7 +40,10 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -67,18 +73,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.Autoplay
 import com.xblackbytesx.upslop.data.HomeSource
+import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.Media
 import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.ui.InboxKey
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.SettingsKey
 import com.xblackbytesx.upslop.ui.common.TopBarInsets
@@ -116,6 +126,24 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
     val bar = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     LaunchedEffect(Unit) { graph.interactions.errors.collect { snackbar.showSnackbar(it) } }
+
+    // The inbox badge (decision 33): current whenever home comes back, at most one request in two minutes.
+    val unread by graph.inbox.unread.collectAsStateWithLifecycle()
+    if (isHome) {
+        LifecycleResumeEffect(Unit) {
+            val check = scope.launch { graph.inbox.refreshIfOld() }
+            onPauseOrDispose { check.cancel() }
+        }
+        // Asked once, on home, while alerts are on; Settings can ask again.
+        val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { graph.inbox.permissionAsked() }
+        val context = LocalContext.current
+        LaunchedEffect(settings.inboxAlerts) {
+            if (settings.inboxAlerts && !graph.inbox.askedForPermission && !SystemInboxNotifier.canNotify(context)) {
+                graph.inbox.permissionAsked()
+                askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
     LaunchedEffect(state.error, state.posts.isEmpty()) {
         val e = state.error
         if (e != null && state.posts.isNotEmpty()) snackbar.showSnackbar(e)
@@ -186,7 +214,14 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
                         haptics.tick()
                         sheet = "sort"
                     }) { Icon(Icons.AutoMirrored.Rounded.Sort, "Sort") }
-                    if (isHome) IconButton(onClick = { nav.go(SettingsKey) }) { Icon(Icons.Rounded.Settings, "Settings") }
+                    if (isHome) {
+                        IconButton(onClick = { nav.go(InboxKey) }) {
+                            BadgedBox(badge = {
+                                if (unread > 0) Badge(containerColor = Up.palette.up, contentColor = Up.palette.onBrand) { Text(if (unread > 99) "99+" else "$unread") }
+                            }) { Icon(Icons.Rounded.Inbox, if (unread > 0) "Inbox, $unread unread" else "Inbox") }
+                        }
+                        IconButton(onClick = { nav.go(SettingsKey) }) { Icon(Icons.Rounded.Settings, "Settings") }
+                    }
                 },
             )
         },
@@ -357,7 +392,7 @@ private fun FeedTitle(title: String, subtitle: String, onClick: (() -> Unit)?) {
 }
 
 @Composable
-private fun Footer(graph: AppGraph, loadingMore: Boolean, end: Boolean, error: String?, retry: () -> Unit) {
+internal fun Footer(graph: AppGraph, loadingMore: Boolean, end: Boolean, error: String?, retry: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
         when {
             loadingMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {

@@ -4,6 +4,8 @@
 package com.xblackbytesx.upslop.ui.settings
 
 import android.widget.Toast
+import android.Manifest
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -29,9 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -42,6 +41,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import com.xblackbytesx.upslop.ui.common.Segments
 import com.xblackbytesx.upslop.ui.common.Format
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xblackbytesx.upslop.AppGraph
@@ -107,6 +109,16 @@ fun SettingsScreen(graph: AppGraph) {
         }
     }
     val downloadFolder by graph.downloads.folder.collectAsStateWithLifecycle()
+    // Inbox alerts need Android's permission to notify (decision 33); re-read when you come back from system settings.
+    var canNotify by remember { mutableStateOf(SystemInboxNotifier.canNotify(context)) }
+    LifecycleResumeEffect(Unit) {
+        canNotify = SystemInboxNotifier.canNotify(context)
+        onPauseOrDispose { }
+    }
+    val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        graph.inbox.permissionAsked()
+        canNotify = SystemInboxNotifier.canNotify(context)
+    }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) runCatching { graph.downloads.choose(uri) }.onFailure {
             Toast.makeText(context, "UpSlop can't save to that folder.", Toast.LENGTH_SHORT).show()
@@ -201,7 +213,7 @@ fun SettingsScreen(graph: AppGraph) {
             Section("Storage") {
                 var cacheBytes by remember { mutableStateOf<Long?>(null) }
                 LaunchedEffect(Unit) { cacheBytes = graph.content.size() }
-                Label("Saved posts and comments")
+                Label("Feeds and threads on this phone")
                 Text(
                     cacheBytes?.let { Format.bytes(it) } ?: "…",
                     style = MaterialTheme.typography.bodyLarge,
@@ -232,6 +244,29 @@ fun SettingsScreen(graph: AppGraph) {
                     style = MaterialTheme.typography.bodySmall,
                     color = Up.palette.inkMuted,
                 )
+            }
+            Section("Inbox") {
+                Toggle(
+                    "Notify me",
+                    "Replies to your posts and comments, mentions and messages. UpSlop checks about every half hour while you're signed in.",
+                    s.inboxAlerts,
+                ) { v ->
+                    set { it.copy(inboxAlerts = v) }
+                    if (v && !canNotify) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                if (s.inboxAlerts && !canNotify) {
+                    Text(
+                        "Android has notifications off for UpSlop, so the inbox only shows a count on home.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Up.palette.inkMuted,
+                    )
+                    TextButton(onClick = {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+                        )
+                    }) { Text("Open notification settings") }
+                }
             }
             Section("Content") {
                 Label("Home")
@@ -360,26 +395,6 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun Label(text: String) {
     Text(text, style = MaterialTheme.typography.labelLarge, color = Up.palette.inkMuted)
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun <T> Segments(options: List<T>, selected: T, label: (T) -> String, onPick: (T) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        options.forEachIndexed { i, o ->
-            SegmentedButton(
-                selected = o == selected,
-                onClick = { onPick(o) },
-                shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = Up.palette.upSoft,
-                    activeContentColor = Up.palette.up,
-                    inactiveContainerColor = Up.palette.card,
-                ),
-                label = { Text(label(o), maxLines = 1) },
-            )
-        }
-    }
 }
 
 @Composable

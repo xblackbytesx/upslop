@@ -26,8 +26,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -41,9 +44,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Text
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -59,12 +62,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation3.runtime.NavKey
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.Sort
 import com.xblackbytesx.upslop.reddit.TimeRange
 import com.xblackbytesx.upslop.ui.FeedKey
+import com.xblackbytesx.upslop.ui.HistoryKey
+import com.xblackbytesx.upslop.ui.InboxKey
 import com.xblackbytesx.upslop.ui.LocalNav
+import com.xblackbytesx.upslop.ui.SavedKey
 import com.xblackbytesx.upslop.ui.post.SubIcon
 import com.xblackbytesx.upslop.ui.theme.Motion
 import com.xblackbytesx.upslop.ui.theme.Shapes
@@ -142,11 +149,12 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
         runCatching { graph.following.refresh() }
         refreshing = false
     }
-    fun open(feed: Feed) {
+    fun go(key: NavKey) {
         haptics.tick()
         onDismiss()
-        nav.go(FeedKey(feed))
+        nav.go(key)
     }
+    fun open(feed: Feed) = go(FeedKey(feed))
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Up.palette.raised, sheetState = fullSheet()) {
         val q = query.text.toString().trim().lowercase()
         val multis = following.multis.filter { q.isEmpty() || it.displayName.lowercase().contains(q) }
@@ -182,10 +190,20 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 32.dp)) {
                 if (q.isEmpty()) {
                     item(key = "home") {
-                        FeedRow(Icons.Rounded.Home, "Your subreddits", "${following.subreddits.size} followed, nothing else") {
+                        FeedRow(Icons.Rounded.Home, "Home", "${following.subreddits.size} subreddits followed") {
                             haptics.tick()
                             onDismiss()
                         }
+                    }
+                    // Lists Reddit keeps for your account (decision 33).
+                    item(key = "saved") {
+                        FeedRow(Icons.Rounded.Bookmark, "Saved", "Posts and comments you saved") { go(SavedKey) }
+                    }
+                    item(key = "history") {
+                        FeedRow(Icons.Rounded.History, "History", "Posts you voted on") { go(HistoryKey) }
+                    }
+                    item(key = "inbox") {
+                        FeedRow(Icons.Rounded.Inbox, "Inbox", "Replies, mentions, messages and your scores") { go(InboxKey) }
                     }
                 }
                 if (multis.isNotEmpty()) {

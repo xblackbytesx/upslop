@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,21 +67,25 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.CardMediaShape
 import com.xblackbytesx.upslop.reddit.CommentSort
+import com.xblackbytesx.upslop.reddit.InlineMedia
 import com.xblackbytesx.upslop.reddit.Media
 import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.PictureKey
-import com.xblackbytesx.upslop.reddit.InlineMedia
-import com.xblackbytesx.upslop.ui.markdown.InlineMediaHost
-import com.xblackbytesx.upslop.ui.markdown.LocalInlineMedia
-import androidx.compose.ui.platform.LocalWindowInfo
+import com.xblackbytesx.upslop.ui.PostKey
+import com.xblackbytesx.upslop.ui.ReplyKey
 import com.xblackbytesx.upslop.ui.common.Format
+import com.xblackbytesx.upslop.ui.common.TopBarInsets
+import com.xblackbytesx.upslop.ui.common.WaitingNote
 import com.xblackbytesx.upslop.ui.feed.Centered
 import com.xblackbytesx.upslop.ui.feed.Message
+import com.xblackbytesx.upslop.ui.markdown.InlineMediaHost
 import com.xblackbytesx.upslop.ui.markdown.LinkHandler
+import com.xblackbytesx.upslop.ui.markdown.LocalInlineMedia
 import com.xblackbytesx.upslop.ui.markdown.LocalLinkHandler
 import com.xblackbytesx.upslop.ui.markdown.Markdown
 import com.xblackbytesx.upslop.ui.markdown.MdBlock
+import com.xblackbytesx.upslop.ui.post.ActionIcon
 import com.xblackbytesx.upslop.ui.post.CardMedia
 import com.xblackbytesx.upslop.ui.post.MetaLine
 import com.xblackbytesx.upslop.ui.post.PostActions
@@ -91,8 +97,6 @@ import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
-import com.xblackbytesx.upslop.ui.common.TopBarInsets
-import com.xblackbytesx.upslop.ui.common.WaitingNote
 
 /**
  * A post with its comments (decision 19). Tap a comment to fold its
@@ -101,8 +105,8 @@ import com.xblackbytesx.upslop.ui.common.WaitingNote
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PostScreen(graph: AppGraph, postId: String) {
-    val vm: PostViewModel = viewModel(key = "post-$postId") { PostViewModel(graph, postId) }
+fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
+    val vm: PostViewModel = viewModel(key = "post-$postId-$comment") { PostViewModel(graph, postId, comment) }
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val nav = LocalNav.current
@@ -130,6 +134,16 @@ fun PostScreen(graph: AppGraph, postId: String) {
         }
     }
     val jump = settings.jumpButton && state.rows.isNotEmpty()
+    // Locked and archived threads take no replies (decision 34).
+    val canReply = post != null && !post.locked && !post.archived
+    // Your reply, once sent: scroll to it (the post, the sort row and "Show all comments" come first).
+    LaunchedEffect(state.jumpTo, state.rows) {
+        val name = state.jumpTo ?: return@LaunchedEffect
+        val i = state.rows.indexOfFirst { it.key == name }
+        if (i < 0) return@LaunchedEffect
+        list.animateScrollToItem(i + (if (post != null) 2 else 0) + (if (state.focused) 1 else 0))
+        vm.jumped()
+    }
 
     CompositionLocalProvider(LocalLinkHandler provides LinkHandler { actions.openLink(it) }, LocalInlineMedia provides media) {
         Scaffold(
@@ -168,11 +182,22 @@ fun PostScreen(graph: AppGraph, postId: String) {
                     contentPadding = PaddingValues(bottom = (if (jump) 84.dp else 24.dp) + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
                 ) {
                     if (post != null) {
-                        item(key = "post", contentType = "post") { PostHeader(post, state.postBlocks, settings, actions) }
+                        item(key = "post", contentType = "post") {
+                            PostHeader(post, state.postBlocks, settings, actions, onReply = if (canReply) {
+                                { nav.go(ReplyKey(post.name, "u/${post.author}", post.title, op = post.author)) }
+                            } else null)
+                        }
                         item(key = "sort", contentType = "sort") {
                             SortRow(post, state.sort) {
                                 haptics.tick()
                                 vm.setSort(it)
+                            }
+                        }
+                    }
+                    if (state.focused) {
+                        item(key = "all", contentType = "all") {
+                            TextButton(onClick = { nav.go(PostKey(postId)) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                                Text("Show all comments")
                             }
                         }
                     }
@@ -200,7 +225,12 @@ fun PostScreen(graph: AppGraph, postId: String) {
                     }
                     items(state.rows, key = { it.key }, contentType = { if (it is CommentRow.Item) "comment" else "more" }) { row ->
                         when (row) {
-                            is CommentRow.Item -> CommentItem(row, actions, Modifier.animateItem()) {
+                            is CommentRow.Item -> CommentItem(
+                                row, actions, Modifier.animateItem(),
+                                onReply = if (canReply) {
+                                    { nav.go(ReplyKey(row.comment.name, "u/${row.comment.author}", Format.preview(row.comment.body, 400), op = post?.author)) }
+                                } else null,
+                            ) {
                                 haptics.tick()
                                 vm.toggle(row.comment.name)
                             }
@@ -231,7 +261,7 @@ fun PostScreen(graph: AppGraph, postId: String) {
 }
 
 @Composable
-private fun PostHeader(post: Post, blocks: List<MdBlock>, settings: com.xblackbytesx.upslop.data.Settings, actions: PostActions) {
+private fun PostHeader(post: Post, blocks: List<MdBlock>, settings: com.xblackbytesx.upslop.data.Settings, actions: PostActions, onReply: (() -> Unit)?) {
     val p = Up.palette
     Column(Modifier.fillMaxWidth().background(p.card).padding(bottom = 4.dp)) {
         if (post.media !is Media.None && !(post.media is Media.Link && (post.media as Media.Link).picture == null)) {
@@ -264,6 +294,7 @@ private fun PostHeader(post: Post, blocks: List<MdBlock>, settings: com.xblackby
             }
             if (post.locked) Icon(Icons.Rounded.Lock, "Locked", tint = p.inkFaint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.weight(1f))
+            if (onReply != null) ActionIcon(Icons.AutoMirrored.Rounded.Reply, "Reply", p.inkMuted, onClick = onReply)
             SaveButton(post.name, post.saved, actions)
             ShareButton { actions.share(post) }
         }
@@ -325,7 +356,7 @@ private fun Rails(depth: Int) {
 }
 
 @Composable
-private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Modifier, onToggle: () -> Unit) {
+private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Modifier, onReply: (() -> Unit)?, onToggle: () -> Unit) {
     val p = Up.palette
     val c = row.comment
     Row(
@@ -360,6 +391,7 @@ private fun CommentItem(row: CommentRow.Item, actions: PostActions, modifier: Mo
                 }
                 AnimatedVisibility(!row.collapsed) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onReply != null) ActionIcon(Icons.AutoMirrored.Rounded.Reply, "Reply", p.inkMuted, compact = true, onClick = onReply)
                         SaveButton(c.name, c.saved, actions, compact = true)
                         VotePill(c.name, c.vote, c.score, c.scoreHidden, actions, compact = true)
                     }

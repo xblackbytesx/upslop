@@ -284,6 +284,96 @@ object Parse {
 
     // ---- subreddits, multis, me ----
 
+    /**
+     * The answer to /api/comment: {"json":{"errors":[],"data":{"things":[...]}}}.
+     * Errors were already raised by the client; [op] marks your comment as
+     * the submitter's when you posted the thread.
+     */
+    fun posted(root: JsonElement, op: String?): Posted {
+        val thing = root.obj?.obj("json")?.obj("data")?.arr("things")?.firstOrNull()?.obj
+            ?: throw RedditException(0, "Reddit didn't confirm the reply. It may have gone through anyway: check before sending again.")
+        val d = thing.obj("data") ?: throw RedditException(0, "Reddit sent an empty reply.")
+        return when (thing.str("kind")) {
+            "t1" -> Posted.Comment(comment(d, 0, op))
+            else -> Posted.Message(d.str("name") ?: "t4_" + d.str("id").orEmpty())
+        }
+    }
+
+    /** A listing of posts and comments, such as your saved things or your overview. */
+    fun userListing(root: JsonElement): Page<UserItem> {
+        val data = root.obj?.obj("data") ?: return Page(emptyList(), null)
+        val items = data.arr("children").orEmpty().mapNotNull { child ->
+            val c = child.obj ?: return@mapNotNull null
+            val d = c.obj("data") ?: return@mapNotNull null
+            runCatching {
+                when (c.str("kind")) {
+                    "t3" -> UserItem.PostItem(post(d))
+                    "t1" -> UserItem.CommentItem(userComment(d))
+                    else -> null
+                }
+            }.getOrNull()
+        }
+        return Page(items, data.str("after"))
+    }
+
+    fun userComment(d: JsonObject): UserComment {
+        val id = d.str("id").orEmpty()
+        return UserComment(
+            id = id,
+            name = d.str("name") ?: "t1_$id",
+            author = d.str("author") ?: "[deleted]",
+            body = d.str("body").orEmpty(),
+            score = d.int("score") ?: 0,
+            scoreHidden = d.bool("score_hidden") == true,
+            vote = Vote.of(d.bool("likes")),
+            saved = d.bool("saved") == true,
+            created = d.long("created_utc") ?: 0,
+            subreddit = d.str("subreddit").orEmpty(),
+            postId = d.str("link_id").orEmpty().removePrefix("t3_"),
+            postTitle = d.str("link_title").orEmpty(),
+            media = inlineMedia(d),
+        )
+    }
+
+    /** Your inbox or its unread part: replies and mentions (t1) and messages (t4). */
+    fun inbox(root: JsonElement): Page<InboxItem> {
+        val data = root.obj?.obj("data") ?: return Page(emptyList(), null)
+        val items = data.arr("children").orEmpty().mapNotNull { child ->
+            val c = child.obj ?: return@mapNotNull null
+            val d = c.obj("data") ?: return@mapNotNull null
+            runCatching { inboxItem(c.str("kind"), d) }.getOrNull()
+        }
+        return Page(items, data.str("after"))
+    }
+
+    private val CONTEXT = Regex("""/comments/([a-z0-9]+)/[^/]*/([a-z0-9]+)""")
+
+    private fun inboxItem(kind: String?, d: JsonObject): InboxItem? {
+        val id = d.str("id") ?: return null
+        val comment = kind == "t1"
+        if (!comment && kind != "t4") return null
+        // "/r/sub/comments/<post>/<slug>/<comment>/?context=3"
+        val context = d.str("context")?.let { CONTEXT.find(it) }
+        return InboxItem(
+            name = d.str("name") ?: ((if (comment) "t1_" else "t4_") + id),
+            kind = when {
+                !comment -> InboxKind.MESSAGE
+                d.str("type") == "username_mention" || d.str("subject") == "username mention" -> InboxKind.MENTION
+                d.str("type") == "post_reply" || d.str("subject") == "post reply" -> InboxKind.POST_REPLY
+                else -> InboxKind.COMMENT_REPLY
+            },
+            author = d.str("author")?.takeIf { it.isNotBlank() && it != "[deleted]" },
+            subject = d.str("subject").orEmpty(),
+            body = d.str("body").orEmpty(),
+            subreddit = d.str("subreddit")?.takeIf { it.isNotBlank() },
+            postTitle = d.str("link_title"),
+            postId = context?.groupValues?.get(1),
+            commentId = context?.groupValues?.get(2),
+            created = d.long("created_utc") ?: 0,
+            unread = d.bool("new") == true,
+        )
+    }
+
     fun subredditListing(root: JsonElement): Page<Subreddit> {
         val data = root.obj?.obj("data") ?: return Page(emptyList(), null)
         val subs = data.arr("children").orEmpty().mapNotNull { it.obj?.obj("data")?.let(::subreddit) }

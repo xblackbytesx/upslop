@@ -20,7 +20,8 @@ subscriptions, no tracking, no algorithmic feed.
 | `app/.../data/` | `Auth` (account.json, sealed refresh token), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache` (memory), `ContentCache` (feeds and threads on disk, 29), `Unavailable` (skipped subscriptions, 4), `SettingsStore`, `ConfigBackup`. |
 | `app/.../media/` | `Playback`: the one ExoPlayer, its cache, ownership rules and viewer speed. `SavePlan` (what saving means, DASH audio lookup, pure) and `Downloads` (fetch, join, write). |
 | `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
-| `app/.../ui/` | `Root` (Navigation 3 keys), `connect/`, `feed/` (feed screen, sheets), `post/` (cards, media, vote pill), `comments/`, `viewer/` (full-screen media, zoom), `markdown/`, `settings/`, `theme/`, `common/`. |
+| `app/.../notify/` | Inbox alerts (33): `SystemInboxNotifier` and the periodic `InboxJob`. `InboxWatch` in `data/` holds the unread count and what was announced. |
+| `app/.../ui/` | `Root` (Navigation 3 keys), `connect/`, `feed/` (feed screen, sheets), `post/` (cards, media, vote pill), `comments/`, `viewer/` (full-screen media, zoom), `markdown/`, `settings/`, `theme/`, `common/`, `you/` (Saved, History, Inbox, 33), `reply/` (34). |
 | `docker/`, `Makefile` | The only supported build (decision 20). |
 
 ## Decisions
@@ -135,7 +136,10 @@ subscriptions, no tracking, no algorithmic feed.
    - Permissions: `INTERNET` and `ACCESS_NETWORK_STATE` (metered check for
      autoplay). Media3's `WAKE_LOCK` is removed from the manifest; no
      storage permission (backups go through the system file picker,
-     saved media through MediaStore or a folder you pick, 28).
+     saved media through MediaStore or a folder you pick, 28). Amended
+     2026-12-15 (decision 33): `POST_NOTIFICATIONS`, asked once at
+     runtime, and `RECEIVE_BOOT_COMPLETED` (install time) for the inbox
+     check; the app works fully without the first.
    - `allowBackup=false` and the extraction rules exclude everything.
    - No WebView anywhere. Markdown is never rendered as HTML (19).
    - Signing out revokes the refresh token at Reddit, best effort.
@@ -406,7 +410,9 @@ subscriptions, no tracking, no algorithmic feed.
       answers 500, 502, 503 or 504. Every call UpSlop makes is safe to
       repeat: reads, and votes and saves, which set a state. 404, 403,
       401 and 429 are never retried. A vote that still fails is put back
-      with a message, as before.
+      with a message, as before. Amended 2026-12-15 (decision 34): a new
+      comment or message is not safe to repeat, so it is sent once
+      (`post(retry = false)`).
     - Timeouts are per attempt: connect 10 s, read 15 s, whole call 25 s.
     - Rate limit: see 10. The old rule waited out any reset, up to ten
       minutes, behind a silent spinner; the likely cause of "spins, then
@@ -470,6 +476,74 @@ subscriptions, no tracking, no algorithmic feed.
     - The merged feed is unchanged: Hot, New and Top across your
       subscriptions, skipped names, partial home.
 
+33. **Saved, History and Inbox (2026-12-15).** Owner request: a page for
+    saved posts, one for history, and an inbox with notifications for
+    messages, replies and upvotes. All three are lists Reddit keeps for
+    the account (scopes `history` and `privatemessages`, already asked
+    for, 3), paged like a feed and never cached on the phone. They open
+    from the feed sheet; the inbox also from a badged icon on home.
+    - Saved: `/user/<you>/saved`, All, Posts or Comments (Reddit's `type`).
+      Saved comments are cards with their post's title on top; a tap
+      opens the thread at that comment.
+    - History: the owner chose posts you voted on, which Reddit records
+      itself (`/upvoted`, `/downvoted`), so votes from other apps show
+      too. Reddit has no record of posts you only viewed.
+    - Inbox: replies to your posts and comments, mentions and messages
+      (`/message/inbox`, always `mark=false`). Opening an entry marks it
+      read; "Mark all read" in the top bar. A reply or mention opens its
+      thread at that comment with three parents (`PostKey.comment`,
+      `context=3`), with "Show all comments" above; such a branch is
+      never written to the thread cache (29). Messages expand in place.
+      Replying is M2.
+    - Upvotes: Reddit's API reports none. The owner chose scores without
+      alerts: an inbox tab "Your scores" lists your posts and comments
+      (`/user/<you>/overview`, newest first) with their current scores.
+    - Notifications: no push exists for third-party apps and the phone
+      has no Google services (21), so a platform `JobScheduler` job (no
+      library) asks `/message/unread` about every 30 minutes with a
+      network, while signed in and Settings > Inbox > "Notify me" is on
+      (default). One notification, updated in place, names who and what;
+      tapping it opens the inbox. `InboxWatch` remembers the last 300
+      announced entries in `noBackupFilesDir/inbox.json`, so nothing is
+      announced twice, and what the app already showed (badge, inbox
+      page) is never announced later. Home refreshes the badge on resume,
+      at most once in two minutes. The permission is asked once on home,
+      again from Settings, which links to Android's notification settings
+      when it's off. Signing out cancels the job and forgets the file.
+    - Settings > Storage now says "Feeds and threads on this phone", so it
+      isn't mistaken for Saved.
+
+34. **Replies (2026-12-15).** Owner request: reply to comments and
+    messages. `/api/comment` with the parent's full name answers a post
+    (t3), a comment (t1) or a message (t4); scopes `submit` and
+    `privatemessages` were asked for at sign-in (3).
+    - Where: a reply icon on every comment, beside save, and in the
+      post's action row (a top-level comment); on inbox entries from a
+      person (replies, mentions, messages). Locked and archived threads
+      show none.
+    - The reply screen (`ReplyKey`): what you answer on top, your text
+      with Write and Preview (our own Markdown, 19), Send in the top bar,
+      Reddit's 10,000-character limit counted near the end. The draft is
+      kept in memory per parent while the app runs: closing the screen
+      keeps it, sending clears it.
+    - Sent once: a new comment is not safe to repeat, so it is never
+      retried (amends 30). Without a connection the error says nothing
+      was sent; after a timeout or a 5xx it says the reply may have gone
+      through and to check before sending again. Reddit's own refusal
+      (rate limit, locked, deleted) is shown in its words. The send runs
+      on the app scope, so leaving mid-send never cuts a request Reddit
+      may already have.
+    - After sending: in a thread, your comment appears at once under its
+      parent (on top for the post), the list scrolls to it, and it stays
+      through refreshes that don't have it yet (Reddit's reads lag its
+      writes, 30) for as long as the thread is open; the cached copy
+      (29) includes it. From the inbox, the entry is marked read and
+      "Reply sent" shows. The inbox isn't composed under the reply
+      screen (Navigation 3 keeps only the top entry), so `Replies.last`
+      holds the latest reply until it comes back.
+    - Not yet: editing or deleting your comments, new messages and new
+      posts (M2).
+
 ## Milestones
 
 - **M1 Read (built 2026-12-13, device-untested).** Connect with your own
@@ -479,7 +553,9 @@ subscriptions, no tracking, no algorithmic feed.
   Markdown, light/dark/true black, settings, config backup and import.
 - **M2 Take part.** Reply, edit and delete comments; submit posts; inbox
   with unread count; subscribe and unsubscribe; create and edit
-  multireddits; saved and history lists; user profiles.
+  multireddits; saved and history lists; user profiles. (Saved, history
+  as votes, the inbox with alerts and your scores came early, decision
+  33; replying to posts, comments and messages, decision 34.)
 - **M3 Media breadth.** Redgifs, Streamable, imgur albums, YouTube handoff,
   picture in picture. (Saving media to the phone came early, decision 28.)
 - **M4 Find and filter.** Search; keyword, subreddit and flair filters;

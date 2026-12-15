@@ -14,12 +14,17 @@ import coil3.gif.AnimatedImageDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.xblackbytesx.upslop.data.Auth
+import com.xblackbytesx.upslop.data.AuthState
 import com.xblackbytesx.upslop.data.Following
+import com.xblackbytesx.upslop.data.InboxNotifier
+import com.xblackbytesx.upslop.data.InboxWatch
 import com.xblackbytesx.upslop.data.Interactions
 import com.xblackbytesx.upslop.data.PostCache
 import com.xblackbytesx.upslop.data.SettingsStore
 import com.xblackbytesx.upslop.data.SignInFlow
 import com.xblackbytesx.upslop.media.Playback
+import com.xblackbytesx.upslop.notify.InboxJob
+import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.reddit.RedditApi
 import com.xblackbytesx.upslop.reddit.RedditClient
 import com.xblackbytesx.upslop.reddit.TokenApi
@@ -30,6 +35,8 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
@@ -44,6 +51,12 @@ class UpSlopApp : Application(), SingletonImageLoader.Factory {
             graph.settings.settings.collect { graph.playback.capTo720 = it.dataSaver }
         }
         graph.scope.launch { graph.content.trim() }
+        // The background inbox check runs while you're signed in with alerts on (decision 33).
+        graph.scope.launch {
+            combine(graph.settings.settings, graph.auth.state) { s, a -> s.inboxAlerts && a is AuthState.SignedIn }
+                .distinctUntilChanged()
+                .collect { on -> InboxJob.sync(this@UpSlopApp, on) }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = graph.imageLoader
@@ -60,6 +73,8 @@ class AppGraph(
     apiBase: String = "https://oauth.reddit.com/",
     tokenUrl: String = com.xblackbytesx.upslop.reddit.OAuth.TOKEN,
     retryDelays: List<Long> = RedditClient.RETRY_DELAYS,
+    /** Tests record what would be notified. */
+    notifier: InboxNotifier = SystemInboxNotifier(context),
 ) {
     /** App-wide work. A failure in one job is logged, never a crash (release builds strip the log). */
     val scope = CoroutineScope(
@@ -101,6 +116,15 @@ class AppGraph(
     val interactions = Interactions(api, scope)
     val posts = PostCache()
 
+    /** Unread count and the background check's memory (decision 33). */
+    val inbox = InboxWatch(api, context.noBackupFilesDir, notifier)
+
+    /** Replies and their drafts (decision 34). */
+    val replies = com.xblackbytesx.upslop.data.Replies(api)
+
+    /** A notification asked for the inbox; the screen stack opens it and resets this. */
+    val openInbox = kotlinx.coroutines.flow.MutableStateFlow(false)
+
     /** Subscriptions Reddit couldn't load, left out of home for a day (decision 4). */
     val unavailable = com.xblackbytesx.upslop.data.Unavailable(context.noBackupFilesDir)
 
@@ -138,6 +162,8 @@ class AppGraph(
         following.clear()
         unavailable.clear()
         content.clear()
+        inbox.clear()
+        replies.clear()
         playback.stop("feed")
     }
 }

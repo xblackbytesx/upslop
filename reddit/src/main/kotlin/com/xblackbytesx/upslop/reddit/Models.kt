@@ -197,6 +197,81 @@ data class Me(val name: String, val iconUrl: String?, val over18: Boolean)
 
 data class Page<T>(val items: List<T>, val after: String?)
 
+/**
+ * A comment outside its thread (your saved comments, your own comments):
+ * it carries the post it belongs to, so it can be opened there.
+ */
+@Serializable
+data class UserComment(
+    val id: String,
+    /** "t1_" + id. */
+    val name: String,
+    val author: String,
+    /** Markdown, already unescaped. */
+    val body: String,
+    val score: Int,
+    val scoreHidden: Boolean,
+    val vote: Vote,
+    val saved: Boolean,
+    /** Epoch seconds. */
+    val created: Long,
+    val subreddit: String,
+    /** The post's id, without "t3_". */
+    val postId: String,
+    val postTitle: String,
+    val media: Map<String, InlineMedia> = emptyMap(),
+)
+
+/** One entry of a user listing that mixes posts and comments (saved, overview). */
+@Serializable
+sealed interface UserItem {
+    val name: String
+
+    @Serializable
+    data class PostItem(val post: Post) : UserItem {
+        override val name get() = post.name
+    }
+
+    @Serializable
+    data class CommentItem(val comment: UserComment) : UserItem {
+        override val name get() = comment.name
+    }
+}
+
+/** What Reddit made of a reply (decision 34). */
+sealed interface Posted {
+    /** A comment, ready to show in its thread. */
+    data class Comment(val comment: CommentNode.Comment) : Posted
+
+    /** A private message. */
+    data class Message(val name: String) : Posted
+}
+
+/** What an inbox entry is (decision 33). */
+@Serializable
+enum class InboxKind { COMMENT_REPLY, POST_REPLY, MENTION, MESSAGE }
+
+/** One inbox entry: a reply, a mention or a private message. */
+@Serializable
+data class InboxItem(
+    /** "t1_..." for replies and mentions, "t4_..." for messages: what marking it read takes. */
+    val name: String,
+    val kind: InboxKind,
+    /** Null for messages from Reddit itself or a subreddit's moderators. */
+    val author: String?,
+    val subject: String,
+    /** Markdown, already unescaped. */
+    val body: String,
+    val subreddit: String?,
+    val postTitle: String?,
+    /** Replies and mentions: the post and the comment to open it at. */
+    val postId: String?,
+    val commentId: String?,
+    /** Epoch seconds. */
+    val created: Long,
+    val unread: Boolean,
+)
+
 /** What a listing shows. */
 @Serializable
 sealed interface Feed {

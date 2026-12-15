@@ -8,9 +8,11 @@ import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.ContentCache
 import com.xblackbytesx.upslop.data.Seen
+import com.xblackbytesx.upslop.data.Sent
 import com.xblackbytesx.upslop.reddit.CommentNode
 import com.xblackbytesx.upslop.reddit.CommentSort
 import com.xblackbytesx.upslop.reddit.Post
+import com.xblackbytesx.upslop.reddit.Posted
 import com.xblackbytesx.upslop.reddit.RedditException
 import com.xblackbytesx.upslop.ui.markdown.MarkdownParser
 import com.xblackbytesx.upslop.ui.markdown.MdBlock
@@ -48,6 +50,10 @@ data class PostState(
     val sort: CommentSort = CommentSort.CONFIDENCE,
     val loading: Boolean = true,
     val error: String? = null,
+    /** Opened at one comment (a reply from the inbox, a saved comment): only its branch shows. */
+    val focused: Boolean = false,
+    /** A comment to scroll to once, such as the reply you just sent (decision 34). */
+    val jumpTo: String? = null,
 )
 
 /**
@@ -58,10 +64,12 @@ data class PostState(
 class PostViewModel(
     private val graph: AppGraph,
     private val postId: String,
+    /** A comment id to open the thread at, with a few of its parents (decision 33). */
+    private val focus: String? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val cached: Post? = graph.posts.get("t3_$postId")
-    private val _state = MutableStateFlow(PostState(post = cached, sort = graph.settings.current.commentSort))
+    private val _state = MutableStateFlow(PostState(post = cached, sort = graph.settings.current.commentSort, focused = focus != null))
     val state: StateFlow<PostState> = _state.asStateFlow()
 
     private var tree: List<CommentNode> = emptyList()
@@ -70,10 +78,47 @@ class PostViewModel(
     private val parsed = ConcurrentHashMap<String, List<MdBlock>>()
     private var job: Job? = null
 
+    /** Your replies here, by name with their parent, kept in place until Reddit's copy of the thread has them (decision 34). */
+    private val mine = LinkedHashMap<String, Pair<String, CommentNode.Comment>>()
+
     init {
         cached?.let { p -> viewModelScope.launch { _state.update { it.copy(postBlocks = parse(p)) } } }
         open()
+        viewModelScope.launch { graph.replies.sent.collect { onSent(it) } }
     }
+
+    fun jumped() = _state.update { it.copy(jumpTo = null) }
+
+    private suspend fun onSent(sent: Sent) {
+        val c = (sent.posted as? Posted.Comment)?.comment ?: return
+        if (sent.parent != "t3_$postId" && !contains(tree, sent.parent)) return
+        mine[c.name] = sent.parent to c
+        collapsed.remove(sent.parent)
+        tree = place(tree, sent.parent, c)
+        val rows = flatten()
+        _state.update { s -> s.copy(rows = rows, jumpTo = c.name, post = s.post?.let { it.copy(numComments = it.numComments + 1) }) }
+        save()
+    }
+
+    /** Puts [c] first under [parent]: the post (top level) or a comment, one level deeper. */
+    private fun place(nodes: List<CommentNode>, parent: String, c: CommentNode.Comment): List<CommentNode> {
+        if (contains(nodes, c.name)) return nodes
+        if (parent == "t3_$postId") return listOf(c.copy(depth = 0)) + nodes
+        return nodes.map { n ->
+            when {
+                n !is CommentNode.Comment -> n
+                n.name == parent -> n.copy(replies = listOf(c.copy(depth = n.depth + 1, parentName = parent)) + n.replies)
+                else -> n.copy(replies = place(n.replies, parent, c))
+            }
+        }
+    }
+
+    private fun contains(nodes: List<CommentNode>, name: String): Boolean =
+        nodes.any { it.name == name || (it is CommentNode.Comment && contains(it.replies, name)) }
+
+    /** Reddit's reads lag its writes: a fresh thread may not have your reply yet, so it is put back. */
+    private fun withMine(nodes: List<CommentNode>): List<CommentNode> =
+        mine.values.fold(nodes) { t, (parent, c) -> if (parent == "t3_$postId" || contains(t, parent)) place(t, parent, c) else t }
 
     fun setSort(sort: CommentSort) {
         if (sort == _state.value.sort) return
@@ -95,7 +140,8 @@ class PostViewModel(
     private fun open() {
         job?.cancel()
         job = viewModelScope.launch {
-            val disk = graph.content.thread(postId, _state.value.sort)
+            // One branch is not the thread: never read from or written to its cached copy.
+            val disk = if (focus == null) graph.content.thread(postId, _state.value.sort) else null
             if (disk == null) {
                 fetch(quiet = false)
                 return@launch
@@ -114,8 +160,8 @@ class PostViewModel(
     private suspend fun fetch(quiet: Boolean) {
         if (!quiet) _state.update { it.copy(loading = true, error = null) }
         try {
-            val (post, comments) = graph.api.comments(postId, _state.value.sort)
-            tree = comments
+            val (post, comments) = graph.api.comments(postId, _state.value.sort, focus = focus, context = focus?.let { CONTEXT })
+            tree = withMine(comments)
             post?.let { graph.posts.put(it) }
             // Reddit's votes and saves, unless yours are newer than its answer (decision 30).
             graph.interactions.reconcile(listOfNotNull(post?.let { Seen(it.name, it.vote, it.saved) }) + seen(comments))
@@ -141,6 +187,7 @@ class PostViewModel(
         val tree = tree
         val sort = _state.value.sort
         if (tree.isEmpty() && post == null) return
+        if (focus != null) return
         graph.scope.launch { graph.content.putThread(postId, sort, post, tree) }
     }
 
@@ -207,6 +254,9 @@ class PostViewModel(
         if (post.selftext.isBlank()) emptyList() else withContext(Dispatchers.Default) { MarkdownParser.parse(post.selftext, post.inlineMedia) }
 
     companion object {
+        /** Parents shown above a focused comment, as Reddit's own "context" link does. */
+        const val CONTEXT = 3
+
         fun count(nodes: List<CommentNode>): Int = nodes.sumOf {
             when (it) {
                 is CommentNode.Comment -> 1 + count(it.replies)

@@ -44,11 +44,12 @@ class RedditApi(val client: RedditClient) {
     suspend fun postsById(names: List<String>): List<Post> =
         if (names.isEmpty()) emptyList() else Parse.postListing(client.get("/by_id/${names.joinToString(",")}", mapOf("sr_detail" to "1"))).items
 
-    suspend fun comments(postId: String, sort: CommentSort, focus: String? = null): Pair<Post?, List<CommentNode>> =
+    /** [focus] a comment id to open the thread at; [context] how many of its parents come along. */
+    suspend fun comments(postId: String, sort: CommentSort, focus: String? = null, context: Int? = null): Pair<Post?, List<CommentNode>> =
         Parse.comments(
             client.get(
                 "/comments/$postId",
-                mapOf("sort" to sort.param, "limit" to "200", "sr_detail" to "1", "comment" to focus),
+                mapOf("sort" to sort.param, "limit" to "200", "sr_detail" to "1", "comment" to focus, "context" to context?.toString()),
             ),
         )
 
@@ -63,6 +64,41 @@ class RedditApi(val client: RedditClient) {
         val rest = more.children.drop(100)
         return if (rest.isEmpty()) built else built + more.copy(children = rest, count = (more.count - ids.size).coerceAtLeast(rest.size))
     }
+
+    /** Posts and comments you saved, newest save first; [type] "links" or "comments" narrows it (decision 33). */
+    suspend fun saved(user: String, after: String?, type: String? = null): Page<UserItem> =
+        Parse.userListing(client.get("/user/$user/saved", mapOf("limit" to "25", "after" to after, "type" to type, "sr_detail" to "1")))
+
+    /** Posts you voted on, most recent vote first: Reddit's own record, from every app you use. */
+    suspend fun voted(user: String, up: Boolean, after: String?): Page<Post> =
+        Parse.postListing(client.get("/user/$user/${if (up) "upvoted" else "downvoted"}", mapOf("limit" to "25", "after" to after, "sr_detail" to "1")))
+
+    /** Your own posts and comments, newest first, with their scores. */
+    suspend fun overview(user: String, after: String?): Page<UserItem> =
+        Parse.userListing(client.get("/user/$user/overview", mapOf("limit" to "25", "after" to after, "sort" to "new", "sr_detail" to "1")))
+
+    /** The whole inbox, newest first. mark=false: reading it never marks anything read. */
+    suspend fun inbox(after: String?): Page<InboxItem> =
+        Parse.inbox(client.get("/message/inbox", mapOf("limit" to "25", "after" to after, "mark" to "false")))
+
+    /** What you haven't read yet, newest first. */
+    suspend fun unread(): Page<InboxItem> =
+        Parse.inbox(client.get("/message/unread", mapOf("limit" to "100", "mark" to "false")))
+
+    suspend fun markRead(names: List<String>) {
+        if (names.isNotEmpty()) client.post("/api/read_message", mapOf("id" to names.joinToString(",")))
+    }
+
+    suspend fun markAllRead() {
+        client.post("/api/read_all_messages", emptyMap())
+    }
+
+    /**
+     * Replies to a post (t3), comment (t1) or message (t4) with Markdown
+     * [text]. Sent once, never retried (decision 34).
+     */
+    suspend fun reply(thing: String, text: String, op: String? = null): Posted =
+        Parse.posted(client.post("/api/comment", mapOf("thing_id" to thing, "text" to text), retry = false), op)
 
     suspend fun vote(name: String, vote: Vote) {
         client.post("/api/vote", mapOf("id" to name, "dir" to vote.dir.toString()))
