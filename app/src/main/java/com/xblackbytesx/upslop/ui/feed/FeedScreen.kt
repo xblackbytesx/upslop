@@ -126,6 +126,16 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
     val bar = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     LaunchedEffect(Unit) { graph.interactions.errors.collect { snackbar.showSnackbar(it) } }
+    val accounts by graph.auth.accounts.collectAsStateWithLifecycle()
+    // What came of adding an account (decision 38), said once on home.
+    if (isHome) {
+        val notice by graph.signIn.notice.collectAsStateWithLifecycle()
+        LaunchedEffect(notice) {
+            val n = notice ?: return@LaunchedEffect
+            graph.signIn.noticeShown()
+            snackbar.showSnackbar(n, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
+        }
+    }
 
     // The inbox badge (decision 33): current whenever home comes back, at most one request in two minutes.
     val unread by graph.inbox.unread.collectAsStateWithLifecycle()
@@ -200,7 +210,9 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
                 title = {
                     FeedTitle(
                         title = titleOf(shown),
-                        subtitle = sortLabel(state.sort, state.time),
+                        // With more than one account, home says whose it is (decision 38).
+                        subtitle = (if (isHome && accounts.size > 1) graph.auth.username?.let { "u/$it · " }.orEmpty() else "") +
+                            sortLabel(state.sort, state.time),
                         onClick = if (isHome) {
                             {
                                 haptics.tick()

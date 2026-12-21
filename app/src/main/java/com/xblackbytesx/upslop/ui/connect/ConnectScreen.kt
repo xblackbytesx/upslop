@@ -43,6 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -101,6 +102,7 @@ fun ConnectScreen(graph: AppGraph) {
     var advanced by rememberSaveable { mutableStateOf(known != null && known.redirectUri != OAuth.DEFAULT_REDIRECT) }
     var importNote by rememberSaveable { mutableStateOf<String?>(null) }
     val problem = (auth as? AuthState.Ready)?.problem
+    val accounts by graph.auth.accounts.collectAsStateWithLifecycle()
 
     // An app from an imported config fills the fields.
     LaunchedEffect(known) {
@@ -222,6 +224,23 @@ fun ConnectScreen(graph: AppGraph) {
                     shape = Shapes.chip,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.brand, unfocusedBorderColor = p.outline),
                 )
+            }
+        }
+
+        // Another account still signed in on this phone (decision 38): one tap back to it.
+        val others = accounts.filter { it.signedIn && !it.active }
+        if (others.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            for (a in others) {
+                OutlinedButton(
+                    onClick = {
+                        haptics.confirm()
+                        graph.signIn.dismissError()
+                        graph.switchTo(a.id)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = Shapes.pill,
+                ) { Text("Use u/${a.username} instead") }
             }
         }
 

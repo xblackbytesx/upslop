@@ -7,6 +7,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.security.KeyStore
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -16,21 +18,27 @@ import javax.crypto.spec.GCMParameterSpec
 interface SecretCodec {
     fun seal(plain: ByteArray, aad: String): ByteArray
     fun open(sealed: ByteArray, aad: String): ByteArray
+
+    /** Opens [sealed]; the flag is true when it was sealed under an older key and should be sealed again. */
+    fun openWithVersion(sealed: ByteArray, aad: String): Pair<ByteArray, Boolean> = open(sealed, aad) to false
 }
 
 /**
- * Seals secrets (the Reddit refresh token) with AES-256-GCM under a key that never leaves
+ * Seals secrets (the Reddit refresh tokens) with AES-256-GCM under a key that never leaves
  * this phone's Keystore (decision 9):
  *
  * - StrongBox when the phone has one, the TEE otherwise.
- * - Usable only while the phone is unlocked, so a stolen, locked phone
- *   cannot be made to decrypt them.
+ * - Usable from the first unlock after a restart, like the app's own
+ *   files, also while the screen is locked (decision 37): the inbox check
+ *   runs in your pocket. Version 1 keys needed the phone unlocked at that
+ *   moment; their secrets still open while unlocked and are sealed again
+ *   under the version 2 key.
  * - Each secret is bound to its owner with associated data ([aad], the
  *   account id), so a sealed key copied onto another account does not open.
  *
  * Wire format: version byte, 12-byte IV, ciphertext + 16-byte tag.
  */
-class SecretBox(private val alias: String = "upslop.secrets.v1") : SecretCodec {
+class SecretBox(private val alias: String = "upslop.secrets.v2", private val oldAlias: String = "upslop.secrets.v1") : SecretCodec {
 
     override fun seal(plain: ByteArray, aad: String): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORM)
@@ -42,23 +50,42 @@ class SecretBox(private val alias: String = "upslop.secrets.v1") : SecretCodec {
         return byteArrayOf(VERSION) + iv + sealed
     }
 
-    /** Throws [SecretUnavailable] when the key is gone (Keystore cleared) or the data was tampered with. */
-    override fun open(sealed: ByteArray, aad: String): ByteArray {
-        if (sealed.size < 1 + IV_BYTES + 16 || sealed[0] != VERSION) throw SecretUnavailable("unknown format")
-        val key = existingKey() ?: throw SecretUnavailable("key missing")
+    override fun open(sealed: ByteArray, aad: String): ByteArray = openWithVersion(sealed, aad).first
+
+    /**
+     * Throws [SecretUnavailable]: permanent when the key is gone (Keystore
+     * cleared, lock screen removed) or the data was tampered with; not
+     * permanent when the Keystore only refuses for now (a version 1 key
+     * while the phone is locked, a Keystore hiccup). Only a permanent one
+     * may end a sign-in (decision 37).
+     */
+    override fun openWithVersion(sealed: ByteArray, aad: String): Pair<ByteArray, Boolean> {
+        if (sealed.size < 1 + IV_BYTES + 16) throw SecretUnavailable("unknown format", permanent = true)
+        val old = when (sealed[0]) {
+            VERSION -> false
+            OLD_VERSION -> true
+            else -> throw SecretUnavailable("unknown format", permanent = true)
+        }
+        val key = (if (old) existingKey(oldAlias) else existingKey(alias)) ?: throw SecretUnavailable("key missing", permanent = true)
         return try {
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 1, IV_BYTES))
             cipher.updateAAD(aad.toByteArray())
-            cipher.doFinal(sealed, 1 + IV_BYTES, sealed.size - 1 - IV_BYTES)
+            cipher.doFinal(sealed, 1 + IV_BYTES, sealed.size - 1 - IV_BYTES) to old
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            throw SecretUnavailable(e.javaClass.simpleName, permanent = true)
+        } catch (e: AEADBadTagException) {
+            throw SecretUnavailable(e.javaClass.simpleName, permanent = true)
         } catch (e: java.security.GeneralSecurityException) {
-            throw SecretUnavailable(e.javaClass.simpleName)
+            throw SecretUnavailable(e.javaClass.simpleName, permanent = false)
+        } catch (e: java.security.ProviderException) {
+            throw SecretUnavailable(e.javaClass.simpleName, permanent = false)
         }
     }
 
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    private fun existingKey(): SecretKey? = (keyStore().getEntry(alias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    private fun existingKey(name: String = alias): SecretKey? = (keyStore().getEntry(name, null) as? KeyStore.SecretKeyEntry)?.secretKey
 
     @Synchronized
     private fun key(): SecretKey = existingKey() ?: generate(strongBox = true)
@@ -69,7 +96,6 @@ class SecretBox(private val alias: String = "upslop.secrets.v1") : SecretCodec {
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
             .setRandomizedEncryptionRequired(true)
-            .setUnlockedDeviceRequired(true)
             .setIsStrongBoxBacked(strongBox)
             .build()
         return try {
@@ -87,8 +113,10 @@ class SecretBox(private val alias: String = "upslop.secrets.v1") : SecretCodec {
         const val KEYSTORE = "AndroidKeyStore"
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV_BYTES = 12
-        const val VERSION: Byte = 1
+        const val VERSION: Byte = 2
+        const val OLD_VERSION: Byte = 1
     }
 }
 
-class SecretUnavailable(reason: String) : Exception(reason)
+/** [permanent]: the secret will never open again; otherwise it may open later (decision 37). */
+class SecretUnavailable(reason: String, val permanent: Boolean = true) : Exception(reason)

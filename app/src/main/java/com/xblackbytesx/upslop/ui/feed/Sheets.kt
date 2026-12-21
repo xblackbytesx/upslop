@@ -26,12 +26,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ViewAgenda
@@ -61,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -79,6 +82,7 @@ import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.SavedKey
 import com.xblackbytesx.upslop.ui.UserKey
 import com.xblackbytesx.upslop.ui.common.Format
+import com.xblackbytesx.upslop.ui.common.addAccount
 import com.xblackbytesx.upslop.ui.post.SubIcon
 import com.xblackbytesx.upslop.ui.theme.Motion
 import com.xblackbytesx.upslop.ui.theme.Shapes
@@ -168,6 +172,8 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
         nav.go(key)
     }
     fun open(feed: Feed) = go(FeedKey(feed))
+    val context = LocalContext.current
+    val accounts by graph.auth.accounts.collectAsStateWithLifecycle()
     // Reddit's subreddit search, a moment after you stop typing (decision 36).
     val nsfw = graph.settings.current.nsfw
     var found by remember { mutableStateOf<List<Subreddit>>(emptyList()) }
@@ -233,6 +239,44 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
                 }
             }
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 32.dp)) {
+                // Your accounts, one tap apart (decision 38).
+                if (q.isEmpty()) {
+                    item(key = "accounts-h") { Header("Accounts") }
+                    items(accounts, key = { "a-" + it.id }) { a ->
+                        FeedRow(
+                            Icons.Rounded.AccountCircle,
+                            "u/${a.username}",
+                            when {
+                                a.active -> "In use"
+                                !a.signedIn -> "Signed out. Tap to sign in again"
+                                else -> "Tap to switch"
+                            },
+                            selected = a.active,
+                        ) {
+                            when {
+                                a.active -> haptics.tick()
+                                !a.signedIn -> {
+                                    haptics.tick()
+                                    onDismiss()
+                                    addAccount(context, graph)
+                                }
+                                else -> {
+                                    haptics.confirm()
+                                    onDismiss()
+                                    graph.switchTo(a.id)
+                                }
+                            }
+                        }
+                    }
+                    item(key = "add-account") {
+                        FeedRow(Icons.Rounded.PersonAdd, "Add an account", "Each account keeps its own feeds, inbox and history") {
+                            haptics.tick()
+                            onDismiss()
+                            addAccount(context, graph)
+                        }
+                    }
+                    item(key = "feeds-h") { Header("Feeds") }
+                }
                 if (q.isEmpty()) {
                     item(key = "home") {
                         val peopleCount = following.subreddits.count { it.isProfile }
@@ -352,7 +396,7 @@ private fun Header(text: String) {
 }
 
 @Composable
-private fun FeedRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun FeedRow(icon: ImageVector, title: String, subtitle: String, selected: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(Shapes.chip).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -361,10 +405,11 @@ private fun FeedRow(icon: ImageVector, title: String, subtitle: String, onClick:
             Icon(icon, null, tint = Up.palette.up, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(12.dp))
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Up.palette.inkFaint)
         }
+        if (selected) Icon(Icons.Rounded.Check, null, tint = Up.palette.up)
     }
 }
 

@@ -52,11 +52,20 @@ class FakeReddit(
     /** Joins and leaves (decision 36), as "sub:<name>" and "unsub:<name>". */
     val subscribes = CopyOnWriteArrayList<String>()
 
+    /** Which token asked for what (decision 38), as "<path> <bearer>". */
+    val bearers = CopyOnWriteArrayList<String>()
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
         paths += path
+        request.headers["Authorization"]?.takeIf { it.startsWith("Bearer ") }?.let { bearers += "$path ${it.removePrefix("Bearer ")}" }
         return when {
-            path == "/api/v1/access_token" -> json("""{"access_token":"AT","token_type":"bearer","expires_in":86400,"scope":"*","refresh_token":"RT"}""")
+            // Each refresh token gets its own access token, so tests can tell accounts apart (decision 38).
+            path == "/api/v1/access_token" -> {
+                val rt = form(request)["refresh_token"] ?: "RT"
+                val at = if (rt == "RT") "AT" else "AT-$rt"
+                json("""{"access_token":"$at","token_type":"bearer","expires_in":86400,"scope":"*","refresh_token":"$rt"}""")
+            }
             path == "/api/v1/me" -> json("""{"name":"tester","icon_img":""}""")
             path == "/subreddits/mine/subscriber" -> json(subs())
             path == "/api/multi/mine" -> json(

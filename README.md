@@ -27,6 +27,8 @@ Your subscriptions, beautifully, and nothing else.
 - **Profiles.** Tap any username, or a u/name in a comment, for that
   user's posts and comments. Follow them and everything they post shows
   in your home feed.
+- **More than one account.** Switch with one tap from the feeds list;
+  each account keeps its own feeds, inbox, votes and history.
 - **Find subreddits.** Search Reddit from the feeds list and join with
   one tap; leave from the subreddit's own page.
 - **Cards** with media on top: pictures, galleries and video play inside

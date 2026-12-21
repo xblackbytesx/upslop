@@ -16,11 +16,14 @@ import com.xblackbytesx.upslop.reddit.Feed
  * keeps its own cookies, blockers and password manager (decision 9).
  * The Custom Tabs extras are set by hand, so no library is needed.
  */
-fun openInBrowser(context: Context, url: String) {
+fun openInBrowser(context: Context, url: String, ephemeral: Boolean = false) {
     val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
         putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
         // The tab's own share button stays off; the post has its own.
         putExtra("androidx.browser.customtabs.extra.SHARE_STATE", 2)
+        // Adding an account (decision 38): a tab without the browser's cookies, so Reddit asks who you are.
+        // Browsers that don't know the extra ignore it.
+        if (ephemeral) putExtra("androidx.browser.customtabs.extra.ENABLE_EPHEMERAL_BROWSING", true)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     try {

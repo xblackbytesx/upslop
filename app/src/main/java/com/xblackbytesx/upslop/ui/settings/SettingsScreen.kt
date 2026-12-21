@@ -3,9 +3,9 @@
 
 package com.xblackbytesx.upslop.ui.settings
 
-import android.widget.Toast
 import android.Manifest
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -40,10 +40,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import com.xblackbytesx.upslop.ui.common.Segments
-import com.xblackbytesx.upslop.ui.common.Format
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,28 +50,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.BuildConfig
 import com.xblackbytesx.upslop.Legal
+import com.xblackbytesx.upslop.data.AccountInfo
 import com.xblackbytesx.upslop.data.AuthState
 import com.xblackbytesx.upslop.data.Autoplay
 import com.xblackbytesx.upslop.data.CardMediaShape
-import com.xblackbytesx.upslop.data.HomeSource
 import com.xblackbytesx.upslop.data.ConfigBackup
+import com.xblackbytesx.upslop.data.HomeSource
 import com.xblackbytesx.upslop.data.NsfwMode
 import com.xblackbytesx.upslop.data.Settings
+import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.ui.LicensesKey
 import com.xblackbytesx.upslop.ui.LocalNav
+import com.xblackbytesx.upslop.ui.common.Format
+import com.xblackbytesx.upslop.ui.common.Segments
+import com.xblackbytesx.upslop.ui.common.TopBarInsets
+import com.xblackbytesx.upslop.ui.common.addAccount
 import com.xblackbytesx.upslop.ui.common.openInBrowser
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.ThemeMode
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
-import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -90,7 +92,8 @@ fun SettingsScreen(graph: AppGraph) {
     val snackbar = remember { SnackbarHostState() }
     val s by graph.settings.settings.collectAsStateWithLifecycle()
     val auth by graph.auth.state.collectAsStateWithLifecycle()
-    var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmSignOut by remember { mutableStateOf<AccountInfo?>(null) }
+    val accounts by graph.auth.accounts.collectAsStateWithLifecycle()
     var pendingImport by remember { mutableStateOf<ConfigBackup.Parsed.Ok?>(null) }
     fun set(change: (Settings) -> Settings) {
         haptics.tick()
@@ -299,14 +302,43 @@ fun SettingsScreen(graph: AppGraph) {
                     s.jumpButton,
                 ) { v -> set { it.copy(jumpButton = v) } }
             }
-            Section("Account") {
-                when (val a = auth) {
-                    is AuthState.SignedIn -> {
-                        Text("Signed in as u/${a.username}", style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
-                        Text("Your app's client id: ${mask(a.config.clientId)}", style = MaterialTheme.typography.bodySmall, color = Up.palette.inkMuted)
-                        TextButton(onClick = { confirmSignOut = true }) { Text("Sign out", color = Up.palette.nsfw) }
+            Section("Accounts") {
+                // Every account on this phone, each with its own content (decision 38).
+                for (a in accounts) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("u/${a.username}", style = MaterialTheme.typography.bodyLarge, color = Up.palette.ink)
+                            Text(
+                                when {
+                                    a.active -> "In use"
+                                    !a.signedIn -> "Signed out"
+                                    else -> "Signed in"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Up.palette.inkMuted,
+                            )
+                        }
+                        when {
+                            !a.signedIn -> TextButton(onClick = { addAccount(context, graph) }) { Text("Sign in") }
+                            !a.active -> TextButton(onClick = {
+                                haptics.confirm()
+                                graph.switchTo(a.id)
+                            }) { Text("Use") }
+                        }
+                        TextButton(onClick = { confirmSignOut = a }) { Text("Sign out", color = Up.palette.nsfw) }
                     }
-                    else -> Text("Not signed in.", style = MaterialTheme.typography.bodyMedium, color = Up.palette.inkMuted)
+                }
+                if (accounts.isEmpty()) Text("Not signed in.", style = MaterialTheme.typography.bodyMedium, color = Up.palette.inkMuted)
+                graph.auth.app?.let { app ->
+                    Text("Your app's client id: ${mask(app.clientId)}", style = MaterialTheme.typography.bodySmall, color = Up.palette.inkMuted)
+                }
+                if (auth is AuthState.SignedIn) {
+                    TextButton(onClick = { addAccount(context, graph) }) { Text("Add an account") }
+                    Text(
+                        "Reddit signs in whoever your browser is signed in as. If it shows your other account, sign out of Reddit in the browser first.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Up.palette.inkMuted,
+                    )
                 }
             }
             Section("Backup") {
@@ -337,18 +369,23 @@ fun SettingsScreen(graph: AppGraph) {
         }
     }
 
-    if (confirmSignOut) {
+    confirmSignOut?.let { a ->
         AlertDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = { Text("Sign out?") },
-            text = { Text("UpSlop forgets your sign-in and tells Reddit to revoke it. Your app's client id stays, so connecting again is one tap.") },
+            onDismissRequest = { confirmSignOut = null },
+            title = { Text("Sign out of u/${a.username}?") },
+            text = {
+                Text(
+                    "UpSlop forgets this account's sign-in and what it kept for it, and tells Reddit to revoke it. " +
+                        if (accounts.count { it.signedIn } > 1) "Your other account stays signed in." else "Your app's client id stays, so connecting again is one tap.",
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmSignOut = false
-                    scope.launch { graph.signOut() }
+                    confirmSignOut = null
+                    scope.launch { graph.signOut(a.id) }
                 }) { Text("Sign out") }
             },
-            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmSignOut = null }) { Text("Cancel") } },
         )
     }
     pendingImport?.let { parsed ->

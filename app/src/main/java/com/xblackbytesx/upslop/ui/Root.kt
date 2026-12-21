@@ -19,10 +19,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -110,9 +116,44 @@ val LocalNav = staticCompositionLocalOf<Nav> { error("no Nav") }
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalSharedScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+/**
+ * The screens of each account apart (decision 38): one ViewModel store per
+ * account, kept in the activity so turning the phone keeps it. Showing an
+ * account clears every other's, so no screen of one is ever reused for
+ * another.
+ */
+class AccountScreens : ViewModel() {
+    private val stores = HashMap<String, ViewModelStore>()
+
+    fun owner(id: String): ViewModelStoreOwner {
+        for (other in stores.keys.filter { it != id }) stores.remove(other)?.clear()
+        val store = stores.getOrPut(id) { ViewModelStore() }
+        return object : ViewModelStoreOwner {
+            override val viewModelStore = store
+        }
+    }
+
+    override fun onCleared() {
+        stores.values.forEach { it.clear() }
+        stores.clear()
+    }
+}
+
 @Composable
 fun UpSlopRoot(graph: AppGraph) {
+    val auth by graph.auth.state.collectAsStateWithLifecycle()
+    val account = (auth as? AuthState.SignedIn)?.accountId
+    val screens: AccountScreens = viewModel()
+    // A new account starts from its own home, with a back stack and screen state of its own.
+    key(account) {
+        val owner = remember { screens.owner(account ?: "none") }
+        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { Screens(graph) }
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun Screens(graph: AppGraph) {
     val auth by graph.auth.state.collectAsStateWithLifecycle()
     val signedIn = auth is AuthState.SignedIn
     val stack = rememberNavBackStack(if (signedIn) HomeKey else ConnectKey)

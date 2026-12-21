@@ -17,7 +17,7 @@ subscriptions, no tracking, no algorithmic feed.
 | Module | What it is |
 |---|---|
 | `reddit/` | Pure Kotlin JVM. OAuth (`OAuth`, `ClientConfig`, `TokenApi`), the API client (`RedditClient`, `RedditApi`), models, JSON parsing and media resolution (`Parse`), the merged feed (`MergedFeed`). No Android imports. |
-| `app/.../data/` | `Auth` (account.json, sealed refresh token), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache` (memory), `ContentCache` (feeds and threads on disk, 29), `Unavailable` (skipped subscriptions, 4), `SettingsStore`, `ConfigBackup`. |
+| `app/.../data/` | `Auth` (accounts.json, sealed refresh tokens, 38), `Session` (one account's stores, 38), `SignInFlow`, `Following` (subscriptions + multis cache), `Interactions` (optimistic votes and saves), `PostCache` (memory), `ContentCache` (feeds and threads on disk, 29), `Unavailable` (skipped subscriptions, 4), `SettingsStore`, `ConfigBackup`. |
 | `app/.../media/` | `Playback`: the one ExoPlayer, its cache, ownership rules and viewer speed. `SavePlan` (what saving means, DASH audio lookup, pure) and `Downloads` (fetch, join, write). |
 | `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
 | `app/.../notify/` | Inbox alerts (33): `SystemInboxNotifier` and the periodic `InboxJob`. `InboxWatch` in `data/` holds the unread count and what was announced. |
@@ -110,7 +110,9 @@ subscriptions, no tracking, no algorithmic feed.
    typed, serializable keys; predictive back, per-entry ViewModels and
    saved scroll positions come from the entry decorators. Signing in
    resets the stack to home; signing out (or Reddit revoking the grant)
-   resets it to Connect.
+   resets it to Connect. Amended 2026-12-21 (decision 38): each account
+   has its own back stack and ViewModel store; showing another account
+   starts from its home and clears every screen of the one before.
 
 8. **Latest Android only (2026-12-13).** minSdk = targetSdk = 37
    (Android 17), compileSdk 37.2. New platform and Compose APIs are used
@@ -124,6 +126,10 @@ subscriptions, no tracking, no algorithmic feed.
      `noBackupFilesDir`. The access token lives in memory only and is
      refreshed under a lock. If the Keystore key is gone you sign in
      again; nothing falls back to plaintext. `toString` hides tokens.
+     Amended 2026-12-21 (decision 37): the key works from the first
+     unlock after a restart, not only while unlocked, and only a key that
+     is truly gone ends a sign-in. Since decision 38 there is one sealed
+     token per account, in `accounts.json`.
    - The client id is stored plainly: for an installed app it is an
      identifier, printed in every authorization URL.
    - API calls go only to `oauth.reddit.com` (checked per request), the
@@ -605,6 +611,63 @@ subscriptions, no tracking, no algorithmic feed.
     - The feeds sheet lists followed people under "People"; they open
       the profile, not the profile-only feed.
 
+37. **Sign-ins that last (2026-12-21).** Owner report: Reddit asked to
+    approve the app again daily or several times a day. Cause, found in
+    the code (not seen in a log): the refresh token was sealed under a
+    Keystore key usable only while the phone is unlocked (9), the inbox
+    check (33) runs every 30 minutes mostly while it is locked, and any
+    failure to open the token was taken for a lost key, which signed you
+    out. So every hour-old access token refreshed in your pocket ended
+    the sign-in. Reddit's own refresh tokens (`duration=permanent`) do
+    not expire.
+    - The key (`upslop.secrets.v2`) drops `setUnlockedDeviceRequired`. It
+      works from the first unlock after a restart, which is when the
+      app's own files (credential-encrypted storage) can be read anyway;
+      it is still non-exportable, in StrongBox or the TEE, and bound to
+      the account. Tokens sealed under the v1 key open while the phone is
+      unlocked and are sealed again under v2 at their next refresh.
+    - `SecretBox` tells apart a key that is gone (missing, permanently
+      invalidated, tag mismatch: sign in again) from one that refuses
+      for now (locked v1 key, a Keystore hiccup: "Unlock your phone to
+      reach Reddit.", the sign-in stays). Only Reddit's `invalid_grant`
+      or a gone key ends a sign-in.
+    - A refresh token Reddit rotates is sealed and kept, as before.
+
+38. **More than one account (2026-12-21).** Owner request: two accounts in
+    one app, quick to switch, content strictly apart: nothing of one
+    shown while the other is in use. Saved media and settings are shared.
+    - `accounts.json` lists the accounts (each its own client id,
+      redirect, name and sealed token) and the one in use; 0.5.0's
+      `account.json` becomes its first account, and its
+      `following.json`, `inbox.json` and `unavailable.json` move into that
+      account's folder (the old shared feed cache is dropped).
+    - `Session` holds one account's stores: its own `RedditClient` (own
+      token and rate limit), following, votes and saves, post cache,
+      inbox, drafts, skipped subscriptions and the feed and thread cache,
+      under `accounts/<id>/` in noBackupFilesDir and cacheDir. `AppGraph`
+      builds it when the account in use changes; the old one is dropped
+      from memory. A request keeps the token of the account that started
+      it, so an answer for one account never lands in the other's.
+    - Screens: each account has its own back stack and ViewModel store
+      (`AccountScreens`); switching opens the other account's home and
+      clears every screen of the one before. Playback stops; the other
+      account's inbox notification is cleared. Only the account in use is
+      checked for new messages.
+    - Switching: "Accounts" at the top of the feeds sheet (tap the home
+      title), one tap per account, or Settings > Accounts ("Use"). With
+      more than one account, home's subtitle names the one in use.
+    - Adding: "Add an account" signs in beside the account in use, which
+      stays shown until Reddit sends the new one back; the result is said
+      on home. Reddit signs in whoever the browser is signed in as, and
+      UpSlop has no WebView of its own (9), so the tab asks the browser
+      for ephemeral browsing (no cookies; browsers that don't know the
+      extra ignore it). Signing in as an account already here keeps one
+      entry and says how to sign in as the other.
+    - Signing out (Settings, per account) revokes that account's token
+      and deletes its folders; another signed-in account is shown next.
+      An account whose sign-in Reddit ended stays listed, to sign in
+      again; the Connect screen offers the other accounts meanwhile.
+
 ## Milestones
 
 - **M1 Read (built 2026-12-13, device-untested).** Connect with your own
@@ -625,7 +688,8 @@ subscriptions, no tracking, no algorithmic feed.
   decision 36); keyword, subreddit and flair filters;
   hide read posts; Reddit's home and popular feeds as opt-in extras.
 - **M5 Polish and release.** Baseline profile module, more than one
-  account, tablets and foldables, public GitHub release.
+  account (came early, decision 38), tablets and foldables, public
+  GitHub release.
 
 ## Verification so far
 

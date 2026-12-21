@@ -387,6 +387,34 @@ class ScreenshotTest {
         shot("sub-join")
     }
 
+    /** Decision 38: two accounts, one tap apart; switching rebuilds home with the other account's token. */
+    @Test fun switchAccounts() {
+        val context = RuntimeEnvironment.getApplication()
+        fun account(id: String, name: String) =
+            StoredAccount(id, "abcDEF123_-xyz", username = name, sealedRefresh = Base64.getEncoder().encodeToString("RT-$name".toByteArray()))
+        File(context.noBackupFilesDir, "accounts.json").writeText(
+            Wire.json.encodeToString(
+                com.xblackbytesx.upslop.data.StoredAccounts.serializer(),
+                com.xblackbytesx.upslop.data.StoredAccounts(listOf(account("a", "alice"), account("b", "bob")), active = "a"),
+            ),
+        )
+        start(signedIn = false)
+        show()
+        waitForText("A quiet lake at dawn")
+        waitForText("u/alice · Hot")
+        rule.onNodeWithText("Home").performClick()
+        waitForText("Accounts")
+        waitForText("Tap to switch")
+        settleImages()
+        shot("accounts-sheet")
+        reddit.bearers.clear()
+        rule.onNodeWithText("u/bob").performClick()
+        waitForText("u/bob · Hot")
+        waitForText("A quiet lake at dawn")
+        assertTrue(reddit.bearers.toString(), reddit.bearers.isNotEmpty() && reddit.bearers.all { it.endsWith(" AT-RT-bob") })
+        assertEquals("b", graph.auth.activeId)
+    }
+
     /** Decision 25: the card picture presets, beside feed-light (Natural). */
     @Test fun feedCardShapes() {
         start(signedIn = true)
@@ -412,7 +440,10 @@ class ScreenshotTest {
         rule.onNodeWithContentDescription("Back").performClick()
         waitForText("A quiet lake at dawn")
         rule.onNodeWithContentDescription("Settings").performClick()
-        waitForText("Signed in as u/tester")
+        // The account list (decision 38).
+        rule.onNodeWithText("u/tester").performScrollTo()
+        waitForText("In use")
+        waitForText("Add an account")
         shot("settings")
 
         // The license notice, every component, and the full AGPL text (decision 24).

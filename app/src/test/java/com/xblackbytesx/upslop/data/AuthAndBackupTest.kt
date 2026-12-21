@@ -43,7 +43,7 @@ class AuthAndBackupTest {
         dir.deleteRecursively()
     }
 
-    private fun auth() = Auth(dir, FakeCodec, TokenApi(OkHttpClient(), { "ua" }, tokenUrl = server.url("/token").toString(), revokeUrl = server.url("/revoke").toString(), clock = { now }), clock = { now })
+    private fun auth(codec: com.xblackbytesx.upslop.security.SecretCodec = FakeCodec) = Auth(dir, codec, TokenApi(OkHttpClient(), { "ua" }, tokenUrl = server.url("/token").toString(), revokeUrl = server.url("/revoke").toString(), clock = { now }), clock = { now })
 
     private fun tokens(access: String, refresh: String? = "RT") = MockResponse.Builder()
         .body("""{"access_token":"$access","expires_in":3600,"scope":"read"${refresh?.let { ""","refresh_token":"$it"""" } ?: ""}}""").build()
@@ -58,22 +58,23 @@ class AuthAndBackupTest {
 
         server.enqueue(tokens("AT1"))
         val done = a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "tester" }
-        assertEquals(Auth.Completion.Done("tester"), done)
-        assertEquals(AuthState.SignedIn(config, "tester"), a.state.value)
+        assertEquals(Auth.Completion.Done("tester", adding = false, again = false), done)
+        val id = a.activeId!!
+        assertEquals(AuthState.SignedIn(config, "tester", id), a.state.value)
         // The state is single use.
         assertEquals(Auth.Completion.Ignored, a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "x" })
 
-        val stored = File(dir, "account.json").readText()
+        val stored = File(dir, "accounts.json").readText()
         assertFalse("the access token is never written", stored.contains("AT1"))
 
         val again = auth()
-        assertEquals(AuthState.SignedIn(config, "tester"), again.state.value)
+        assertEquals(AuthState.SignedIn(config, "tester", id), again.state.value)
         server.enqueue(tokens("AT2", refresh = null))
-        assertEquals("AT2", again.accessToken(false))
-        assertEquals("AT2", again.accessToken(false))
+        assertEquals("AT2", again.tokens(id).accessToken(false))
+        assertEquals("AT2", again.tokens(id).accessToken(false))
         now += 3_600_000
         server.enqueue(tokens("AT3", refresh = null))
-        assertEquals("AT3", again.accessToken(false))
+        assertEquals("AT3", again.tokens(id).accessToken(false))
     }
 
     @Test fun `a slow sign-in expires`() = runTest {
@@ -91,7 +92,7 @@ class AuthAndBackupTest {
         a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "tester" }
         server.enqueue(MockResponse.Builder().code(400).body("""{"error":"invalid_grant"}""").build())
         try {
-            a.accessToken(forceRefresh = true)
+            a.tokens(a.activeId!!).accessToken(forceRefresh = true)
             fail()
         } catch (_: SignInRequired) {
         }
@@ -112,6 +113,110 @@ class AuthAndBackupTest {
         val revoke = server.takeRequest()
         assertEquals("/revoke", revoke.url.encodedPath)
         assertTrue(revoke.body!!.utf8().contains("token=RT"))
+    }
+
+    /** Decision 37: a locked phone is not a lost sign-in. */
+    @Test fun `a sign-in that can't be opened now stays, one whose key is gone ends`() = runTest {
+        var failure: com.xblackbytesx.upslop.security.SecretUnavailable? = null
+        val codec = object : com.xblackbytesx.upslop.security.SecretCodec {
+            override fun seal(plain: ByteArray, aad: String) = plain
+            override fun open(sealed: ByteArray, aad: String): ByteArray = failure?.let { throw it } ?: sealed
+        }
+        val a = auth(codec)
+        val url = a.begin(config)
+        server.enqueue(tokens("AT1"))
+        a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "tester" }
+        val id = a.activeId!!
+
+        failure = com.xblackbytesx.upslop.security.SecretUnavailable("locked", permanent = false)
+        try {
+            a.tokens(id).accessToken(forceRefresh = true)
+            fail()
+        } catch (e: SignInRequired) {
+            fail("a locked phone must not sign you out")
+        } catch (e: com.xblackbytesx.upslop.reddit.RedditException) {
+            assertTrue(e.message!!.contains("Unlock"))
+        }
+        assertTrue(a.state.value is AuthState.SignedIn)
+
+        failure = null
+        server.enqueue(tokens("AT2", refresh = null))
+        assertEquals("AT2", a.tokens(id).accessToken(forceRefresh = true))
+
+        failure = com.xblackbytesx.upslop.security.SecretUnavailable("key missing", permanent = true)
+        try {
+            a.tokens(id).accessToken(forceRefresh = true)
+            fail()
+        } catch (_: SignInRequired) {
+        }
+        assertTrue(a.state.value is AuthState.Ready)
+    }
+
+    /** Decision 37: a token sealed under the old key is sealed again under the new one when it opens. */
+    @Test fun `a sign-in under the old key is sealed again`() = runTest {
+        val sealedWith = ArrayList<String>()
+        val codec = object : com.xblackbytesx.upslop.security.SecretCodec {
+            override fun seal(plain: ByteArray, aad: String): ByteArray = plain.also { sealedWith += it.decodeToString() }
+            override fun open(sealed: ByteArray, aad: String) = sealed
+            override fun openWithVersion(sealed: ByteArray, aad: String) = sealed to true
+        }
+        val a = auth(codec)
+        val url = a.begin(config)
+        server.enqueue(tokens("AT1"))
+        a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "tester" }
+        sealedWith.clear()
+        server.enqueue(tokens("AT2", refresh = null))
+        a.tokens(a.activeId!!).accessToken(forceRefresh = true)
+        assertEquals(listOf("RT"), sealedWith)
+    }
+
+    /** Decision 38: two accounts, each with its own token; switching, signing one out, the same one twice. */
+    @Test fun `accounts are added, switched and signed out apart`() = runTest {
+        val a = auth()
+        server.enqueue(tokens("AT-A", refresh = "RT-A"))
+        a.complete("upslop://auth?state=${stateOf(a.begin(config))}&code=a") { "alice" }
+        val alice = a.activeId!!
+
+        // Adding keeps alice shown until bob is back.
+        val url = a.begin(config, adding = true)
+        assertEquals(alice, a.activeId)
+        server.enqueue(tokens("AT-B", refresh = "RT-B"))
+        val done = a.complete("upslop://auth?state=${stateOf(url)}&code=b") { "bob" } as Auth.Completion.Done
+        assertTrue(done.adding && !done.again)
+        val bob = a.activeId!!
+        assertTrue(bob != alice)
+        assertEquals(listOf("alice", "bob"), a.accounts.value.map { it.username })
+        assertEquals("AT-B", a.tokens(bob).accessToken(false))
+        assertEquals("AT-A", a.tokens(alice).accessToken(false))
+
+        a.switchTo(alice)
+        assertEquals(AuthState.SignedIn(config, "alice", alice), a.state.value)
+
+        // The browser still signed in as alice: no second alice.
+        server.enqueue(tokens("AT-A2", refresh = "RT-A2"))
+        val twice = a.complete("upslop://auth?state=${stateOf(a.begin(config, adding = true))}&code=a2") { "Alice" } as Auth.Completion.Done
+        assertTrue(twice.again)
+        assertEquals(2, a.accounts.value.size)
+        assertEquals(alice, a.activeId)
+
+        // Signing alice out shows bob; signing bob out keeps the client id.
+        server.enqueue(MockResponse.Builder().code(204).build())
+        assertEquals(alice, a.signOut())
+        assertEquals(AuthState.SignedIn(config, "bob", bob), a.state.value)
+        server.enqueue(MockResponse.Builder().code(204).build())
+        a.signOut()
+        assertEquals(AuthState.Ready(config), a.state.value)
+        assertTrue(a.accounts.value.isEmpty())
+    }
+
+    /** Decision 38: the one account of 0.5.0 carries over. */
+    @Test fun `the single account file of before becomes the first account`() {
+        val old = StoredAccount("old-id", config.clientId, username = "tester", sealedRefresh = java.util.Base64.getEncoder().encodeToString("RT".toByteArray()))
+        File(dir, Auth.LEGACY_FILE).writeText(Wire.json.encodeToString(StoredAccount.serializer(), old))
+        val a = auth()
+        assertEquals(AuthState.SignedIn(config, "tester", "old-id"), a.state.value)
+        assertFalse(File(dir, Auth.LEGACY_FILE).exists())
+        assertTrue(File(dir, "accounts.json").exists())
     }
 
     @Test fun `config backup round-trips settings and the app, never a token`() {

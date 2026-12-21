@@ -61,6 +61,7 @@ class CacheTest {
         context.noBackupFilesDir.listFiles()?.forEach { it.deleteRecursively() }
         context.filesDir.listFiles()?.forEach { it.deleteRecursively() }
         File(context.cacheDir, "content").deleteRecursively()
+        File(context.cacheDir, "accounts").deleteRecursively()
         val account = StoredAccount(id = "acct", clientId = "abcDEF123_-xyz", username = "tester", sealedRefresh = Base64.getEncoder().encodeToString("RT".toByteArray()))
         File(context.noBackupFilesDir, "account.json").writeText(Wire.json.encodeToString(StoredAccount.serializer(), account))
         graph = AppGraph(context, FakeCodec, apiBase = server.url("/").toString(), tokenUrl = server.url("/api/v1/access_token").toString(), retryDelays = listOf(1, 1, 1))
@@ -100,7 +101,7 @@ class CacheTest {
 
     /** A finished cache file (not the temporary one it is written to first). */
     private fun written(folder: String) =
-        File(RuntimeEnvironment.getApplication().cacheDir, "content/$folder").listFiles()?.any { it.name.endsWith(".json.gz") } == true
+        File(com.xblackbytesx.upslop.data.Session.dir(RuntimeEnvironment.getApplication().cacheDir, "acct"), "content/$folder").listFiles()?.any { it.name.endsWith(".json.gz") } == true
 
     private fun cached() = written("feeds")
 
