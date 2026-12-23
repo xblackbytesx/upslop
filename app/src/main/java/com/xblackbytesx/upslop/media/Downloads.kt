@@ -45,6 +45,13 @@ class Downloads(
 ) {
     private val folderFile = File(context.noBackupFilesDir, "download-folder.txt")
     private val _folder = MutableStateFlow(readFolder())
+    private val tmp = File(context.cacheDir, "downloads")
+
+    init {
+        // Halves of saves that were cut off when the app was closed.
+        val started = System.currentTimeMillis()
+        scope.launch(Dispatchers.IO) { tmp.listFiles()?.forEach { if (it.lastModified() < started) it.delete() } }
+    }
 
     /**
      * The folder you picked, or null for the default. Kept out of backups
@@ -71,26 +78,20 @@ class Downloads(
 
     /** Uses the folder Android's picker returned; the old one's access is given back. */
     fun choose(tree: Uri) {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        context.contentResolver.takePersistableUriPermission(tree, flags)
+        context.contentResolver.takePersistableUriPermission(tree, GRANT)
         val old = _folder.value
-        if (old != null && old != tree) ignoring { context.contentResolver.releasePersistableUriPermission(old, flags) }
+        if (old != null && old != tree) giveBack(old)
         folderFile.writeText(tree.toString())
         _folder.value = tree
     }
 
     fun useDefault() {
-        _folder.value?.let { old ->
-            ignoring {
-                context.contentResolver.releasePersistableUriPermission(
-                    old,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            }
-        }
+        _folder.value?.let(::giveBack)
         folderFile.delete()
         _folder.value = null
     }
+
+    private fun giveBack(tree: Uri) = ignoring { context.contentResolver.releasePersistableUriPermission(tree, GRANT) }
 
     /** "Pictures/UpSlop", or the picked folder as the picker names it ("Download/Reddit"). */
     fun folderName(tree: Uri? = _folder.value): String =
@@ -104,7 +105,7 @@ class Downloads(
     // --- the work, off the main thread ---
 
     private fun run(plan: SavePlan): String {
-        val tmp = File(context.cacheDir, "downloads").apply { mkdirs() }
+        tmp.mkdirs()
         return when (plan) {
             is SavePlan.Single -> {
                 val part = File(tmp, "single-" + System.nanoTime())
@@ -144,7 +145,7 @@ class Downloads(
     /** Downloads [url] into [to]; returns the server's content type. */
     private fun fetch(url: String, to: File): String? {
         http.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("Reddit answered HTTP ${r.code}.")
+            if (!r.isSuccessful) throw IOException("the server answered HTTP ${r.code}.")
             val body = r.body
             to.outputStream().use { out -> body.byteStream().use { it.copyTo(out) } }
             return r.header("Content-Type")
@@ -153,7 +154,7 @@ class Downloads(
 
     private fun text(url: String): String =
         http.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("Reddit answered HTTP ${r.code}.")
+            if (!r.isSuccessful) throw IOException("the server answered HTTP ${r.code}.")
             r.body.string()
         }
 
@@ -206,6 +207,8 @@ class Downloads(
     private fun copy(file: File, out: OutputStream) = file.inputStream().use { it.copyTo(out) }
 
     companion object {
+        private const val GRANT = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+
         /** Shared with the gallery, which lists it like any camera folder. */
         val DEFAULT_FOLDER = Environment.DIRECTORY_PICTURES + "/UpSlop"
 

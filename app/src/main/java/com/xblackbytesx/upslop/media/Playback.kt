@@ -146,10 +146,14 @@ class Playback(private val context: Context, private val http: OkHttpClient) {
         }
     }
 
-    /** Stops and unloads: the feed scrolled away from every video. */
+    /** Stops and unloads when [owner] still holds the player: the feed scrolled away from every video. */
     fun stop(owner: String) {
-        if (this.owner != owner) return
-        this.owner = null
+        if (this.owner == owner) stop()
+    }
+
+    /** Stops and unloads whoever holds the player: another account is shown (decision 38). */
+    fun stop() {
+        owner = null
         currentKey = null
         _player?.run { stop(); clearMediaItems() }
     }

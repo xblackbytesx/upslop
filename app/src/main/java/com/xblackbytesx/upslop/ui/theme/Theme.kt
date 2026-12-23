@@ -26,7 +26,6 @@ object Shapes {
     val card = RoundedCornerShape(20.dp)
     val media = RoundedCornerShape(14.dp)
     val pill = RoundedCornerShape(50)
-    val sheet = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     val chip = RoundedCornerShape(12.dp)
 }
 

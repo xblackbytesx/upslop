@@ -5,7 +5,10 @@ package com.xblackbytesx.upslop.reddit
 
 import com.xblackbytesx.upslop.reddit.Wire.await
 import java.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -17,9 +20,8 @@ data class Tokens(
     val refreshToken: String?,
     /** Epoch millis after which the access token must not be used. */
     val expiresAt: Long,
-    val scope: String,
 ) {
-    override fun toString() = "Tokens(access=***, refresh=${if (refreshToken != null) "***" else "none"}, expiresAt=$expiresAt, scope=$scope)"
+    override fun toString() = "Tokens(access=***, refresh=${if (refreshToken != null) "***" else "none"}, expiresAt=$expiresAt)"
 }
 
 /**
@@ -66,7 +68,7 @@ class TokenApi(
             .build()
         val started = clock()
         http.await(request).use { response ->
-            val text = response.body.string()
+            val text = withContext(Dispatchers.IO) { response.body.string() }
             if (response.code == 401 || response.code == 403) {
                 throw RedditException(response.code, "Reddit did not accept this client id. Check that it is an installed app.")
             }
@@ -84,7 +86,6 @@ class TokenApi(
                 refreshToken = body.str("refresh_token"),
                 // A minute early, so a token never expires in flight.
                 expiresAt = started + (seconds - 60).coerceAtLeast(30) * 1000,
-                scope = body.str("scope").orEmpty(),
             )
         }
     }
@@ -94,7 +95,7 @@ class TokenApi(
 }
 
 internal fun JsonObject.str(key: String): String? =
-    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 internal fun JsonObject.long(key: String): Long? =
-    (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()?.toLong()
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()?.toLong()

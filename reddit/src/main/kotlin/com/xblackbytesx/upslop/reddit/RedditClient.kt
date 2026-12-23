@@ -5,20 +5,28 @@ package com.xblackbytesx.upslop.reddit
 
 import com.xblackbytesx.upslop.reddit.Wire.await
 import java.io.IOException
+import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
+import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 
 /** Hands out a valid access token; [forceRefresh] after Reddit answered 401. */
 fun interface TokenSource {
@@ -44,9 +52,13 @@ class RateLimited(val resetAt: Long, message: String) : RedditException(429, mes
  * headers are obeyed (decision 10).
  *
  * Failures that may pass (no connection, a timeout, a 5xx) are retried
- * after [retryDelays], and [waiting] says so meanwhile. Every call UpSlop
- * makes is safe to repeat: reads, and votes and saves, which set a state
- * rather than toggle it (decision 30).
+ * after [retryDelays], and [waiting] says so meanwhile. Reads are safe to
+ * repeat, and so are votes, saves and edits, which set a state rather than
+ * toggle it (decision 30). A new comment is not: it is sent once
+ * (decision 34).
+ *
+ * Answers are read and parsed off the caller's thread, so a screen may
+ * call from the main one.
  */
 class RedditClient(
     private val http: OkHttpClient,
@@ -68,6 +80,14 @@ class RedditClient(
     private val _waiting = MutableStateFlow<Waiting?>(null)
     val waiting: StateFlow<Waiting?> = _waiting.asStateFlow()
 
+    /** What each call in trouble is waiting on: one that succeeds beside it must not clear its message. */
+    private val waits = LinkedHashMap<Any, Waiting>()
+
+    private fun waitsOn(call: Any, what: Waiting?) = synchronized(waits) {
+        if (what == null) waits.remove(call) else waits[call] = what
+        _waiting.value = waits.values.firstOrNull { it is Waiting.RateLimit } ?: waits.values.lastOrNull()
+    }
+
     suspend fun get(path: String, params: Map<String, String?> = emptyMap()): JsonElement =
         send(path, retry = true) { url -> Request.Builder().url(url(path, params, url)).get() }
 
@@ -78,7 +98,15 @@ class RedditClient(
      */
     suspend fun post(path: String, form: Map<String, String>, retry: Boolean = true): JsonElement = send(path, retry) { url ->
         val body = FormBody.Builder().apply { form.forEach { (k, v) -> add(k, v) } }.build()
-        Request.Builder().url(url(path, mapOf("api_type" to "json"), url)).post(body)
+        Request.Builder().url(url(path, mapOf("api_type" to "json"), url)).post(if (retry) body else SentOnce(body))
+    }
+
+    /** OkHttp quietly resends a request whose connection broke; a one-shot body forbids it once sending has begun. */
+    private class SentOnce(private val body: RequestBody) : RequestBody() {
+        override fun contentType() = body.contentType()
+        override fun contentLength() = body.contentLength()
+        override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+        override fun isOneShot() = true
     }
 
     private fun url(path: String, params: Map<String, String?>, root: HttpUrl): HttpUrl {
@@ -92,35 +120,34 @@ class RedditClient(
 
     private suspend fun send(path: String, retry: Boolean, build: (HttpUrl) -> Request.Builder): JsonElement {
         val attempts = if (retry) retryDelays.size + 1 else 1
+        val call = Any()
         var attempt = 1
-        while (true) {
-            try {
-                val json = once(build)
-                clearWaiting()
-                return json
-            } catch (e: Transient) {
-                if (attempt >= attempts) {
-                    clearWaiting()
-                    // Without a connection nothing left the phone; a timeout or a 5xx may have come after Reddit took it.
-                    if (!retry && e.reason != NO_CONNECTION) throw RedditException(e.status, MAYBE_SENT)
-                    throw RedditException(e.status, e.message ?: "Can't reach Reddit.")
+        try {
+            while (true) {
+                try {
+                    return once(build)
+                } catch (e: Transient) {
+                    if (attempt >= attempts) {
+                        // A timeout or a 5xx may have come after Reddit took it.
+                        if (!retry && e.maybeSent) throw RedditException(e.status, MAYBE_SENT)
+                        throw RedditException(e.status, e.message ?: "Can't reach Reddit.")
+                    }
+                    waitsOn(call, Waiting.Retrying(e.reason, attempt + 1, attempts))
+                    delay(retryDelays[attempt - 1])
+                    attempt++
                 }
-                _waiting.value = Waiting.Retrying(e.reason, attempt + 1, attempts)
-                delay(retryDelays[attempt - 1])
-                attempt++
-            } catch (e: Throwable) {
-                clearWaiting()
-                throw e
             }
+        } finally {
+            // Also when the screen went away in the middle of a pause.
+            waitsOn(call, null)
         }
     }
 
-    /** A failure worth another try; [reason] is what the screen says while it waits. */
-    private class Transient(val status: Int, val reason: String, message: String) : Exception(message)
-
-    private fun clearWaiting() {
-        if (_waiting.value is Waiting.Retrying) _waiting.value = null
-    }
+    /**
+     * A failure worth another try; [reason] is what the screen says while it
+     * waits. [maybeSent] false: the request itself never left the phone.
+     */
+    private class Transient(val status: Int, val reason: String, message: String, val maybeSent: Boolean) : Exception(message)
 
     private suspend fun once(build: (HttpUrl) -> Request.Builder): JsonElement {
         waitForBudget()
@@ -129,7 +156,11 @@ class RedditClient(
             val token = try {
                 tokens.accessToken(forceRefresh = forced)
             } catch (e: IOException) {
-                throw offline(e)
+                throw offline(e, sending = false)
+            } catch (e: RedditException) {
+                // The token endpoint has its bad moments too.
+                if (e.status in RETRIED) throw Transient(e.status, TROUBLE, trouble(e.status), maybeSent = false)
+                throw e
             }
             val request = build(base)
                 .header("Authorization", "Bearer $token")
@@ -139,7 +170,7 @@ class RedditClient(
             val response = try {
                 http.await(request)
             } catch (e: IOException) {
-                throw offline(e)
+                throw offline(e, sending = true)
             }
             response.use { r ->
                 readLimits(r.headers)
@@ -154,17 +185,18 @@ class RedditClient(
                         if (resetAt <= clock()) resetAt = clock() + 60_000L
                         throw RedditException(429, "Reddit asks to slow down. Try again in a minute.")
                     }
-                    r.code in RETRIED -> throw Transient(r.code, "Reddit is having trouble", "Reddit is having trouble (HTTP ${r.code}).")
-                    r.code >= 500 -> throw RedditException(r.code, "Reddit is having trouble (HTTP ${r.code}).")
+                    r.code in RETRIED -> throw Transient(r.code, TROUBLE, trouble(r.code), maybeSent = true)
+                    r.code >= 500 -> throw RedditException(r.code, trouble(r.code))
                     !r.isSuccessful -> throw RedditException(r.code, "Reddit refused this (HTTP ${r.code}).")
                     else -> {
-                        val text = try {
-                            r.body.string()
-                        } catch (e: IOException) {
-                            throw offline(e)
-                        }
-                        val json = runCatching { Wire.json.parseToJsonElement(text) }.getOrNull()
-                            ?: throw RedditException(r.code, "Reddit sent something that is not JSON.")
+                        val json = withContext(Dispatchers.IO) {
+                            val text = try {
+                                r.body.string()
+                            } catch (e: IOException) {
+                                throw offline(e, sending = true)
+                            }
+                            runCatching { Wire.json.parseToJsonElement(text) }.getOrNull()
+                        } ?: throw RedditException(r.code, "Reddit sent something that is not JSON.")
                         apiErrors(json)?.let { throw RedditException(r.code, it) }
                         return json
                     }
@@ -173,24 +205,21 @@ class RedditClient(
         }
     }
 
-    private fun offline(e: IOException): Transient = when (e) {
-        is UnknownHostException, is java.net.ConnectException -> Transient(0, NO_CONNECTION, "Can't reach Reddit. Check your connection.")
-        is SocketTimeoutException -> Transient(0, "Reddit is slow", "Reddit didn't answer in time. Try again.")
-        else -> if (e.message == "timeout") {
-            Transient(0, "Reddit is slow", "Reddit didn't answer in time. Try again.")
-        } else {
-            Transient(0, "The connection dropped", "Can't reach Reddit. Check your connection.")
-        }
+    private fun offline(e: IOException, sending: Boolean): Transient = when {
+        e is UnknownHostException || e is ConnectException -> Transient(0, "No connection", UNREACHABLE, maybeSent = false)
+        e is SocketTimeoutException || e.message == "timeout" ->
+            Transient(0, "Reddit is slow", "Reddit didn't answer in time. Try again.", maybeSent = sending)
+        else -> Transient(0, "The connection dropped", UNREACHABLE, maybeSent = sending)
     }
 
     /** POSTs with api_type=json report problems inside a 200: {"json":{"errors":[["CODE","message","field"]]}}. */
     private fun apiErrors(json: JsonElement): String? {
         val errors = json.obj?.obj("json")?.arr("errors") ?: return null
-        val first = errors.firstOrNull() as? kotlinx.serialization.json.JsonArray ?: return null
-        return (first.getOrNull(1) as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "Reddit refused this."
+        val first = errors.firstOrNull() as? JsonArray ?: return null
+        return (first.getOrNull(1) as? JsonPrimitive)?.content ?: "Reddit refused this."
     }
 
-    private fun readLimits(h: okhttp3.Headers) {
+    private fun readLimits(h: Headers) {
         val rem = h["x-ratelimit-remaining"]?.toDoubleOrNull() ?: return
         val reset = h["x-ratelimit-reset"]?.toDoubleOrNull() ?: return
         remaining = rem
@@ -209,11 +238,11 @@ class RedditClient(
                 throw RateLimited(resetAt, "Reddit's request limit for your app is used up. It resets ${Format.clockIn(wait)}.")
             }
             if (wait > 0) {
-                _waiting.value = Waiting.RateLimit(resetAt)
+                waitsOn(limiter, Waiting.RateLimit(resetAt))
                 try {
                     delay(wait)
                 } finally {
-                    if (_waiting.value is Waiting.RateLimit) _waiting.value = null
+                    waitsOn(limiter, null)
                 }
             }
             remaining = -1.0
@@ -221,7 +250,9 @@ class RedditClient(
     }
 
     companion object {
-        private const val NO_CONNECTION = "No connection"
+        private const val TROUBLE = "Reddit is having trouble"
+        private const val UNREACHABLE = "Can't reach Reddit. Check your connection."
+        private fun trouble(status: Int) = "$TROUBLE (HTTP $status)."
         const val MAYBE_SENT = "Reddit didn't confirm it. It may have gone through anyway: check before sending again."
 
         /** Pauses before the second, third and fourth attempt. */

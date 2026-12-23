@@ -176,8 +176,6 @@ data class Subreddit(
     val iconUrl: String?,
     val over18: Boolean,
     val subscribers: Long,
-    /** "user" for a followed profile (u_name), "public" etc. otherwise. */
-    val type: String,
 ) {
     val isProfile: Boolean get() = name.startsWith("u_")
     val label: String get() = if (isProfile) "u/${name.removePrefix("u_")}" else "r/$name"
@@ -185,15 +183,13 @@ data class Subreddit(
 
 @Serializable
 data class Multireddit(
-    val name: String,
     val displayName: String,
     /** "/user/<owner>/m/<name>", the listing path. */
     val path: String,
     val subreddits: List<String>,
-    val iconUrl: String?,
 )
 
-data class Me(val name: String, val iconUrl: String?, val over18: Boolean)
+data class Me(val name: String)
 
 data class Page<T>(val items: List<T>, val after: String?)
 

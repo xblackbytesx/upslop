@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -117,8 +118,13 @@ sealed interface Inline {
 }
 
 object MarkdownParser {
+    private const val MAX_NESTING = 30
+
     private val parser: Parser = Parser.builder()
         .extensions(listOf(StrikethroughExtension.create(), TablesExtension.create()))
+        // Anyone can post a thousand ">" in a row; walked and drawn level by level, that would overflow the stack.
+        .maxOpenBlockParsers(MAX_NESTING)
+        .maxInlineNesting(MAX_NESTING)
         .build()
 
     // Spoilers would read as block quotes (">!"), so they are swapped for
@@ -294,7 +300,7 @@ fun Markdown(blocks: List<MdBlock>, modifier: Modifier = Modifier, style: TextSt
 }
 
 @Composable
-private fun Block(block: MdBlock, style: TextStyle) {
+private fun Block(block: MdBlock, style: TextStyle, color: Color = Up.palette.ink) {
     val p = Up.palette
     val links = LocalLinkHandler.current
     // Spoilers in this block that were tapped open.
@@ -302,7 +308,7 @@ private fun Block(block: MdBlock, style: TextStyle) {
     val host = LocalInlineMedia.current
     fun text(inlines: List<Inline>) = annotate(inlines, p, links, revealed, host)
     when (block) {
-        is MdBlock.Para -> Text(text(block.inlines), style = style, color = p.ink, inlineContent = remember(block) { emoteContent(block.inlines) })
+        is MdBlock.Para -> Text(text(block.inlines), style = style, color = color, inlineContent = remember(block) { emoteContent(block.inlines) })
         is MdBlock.Picture -> InlinePicture(block.media)
         is MdBlock.Head -> Text(
             text(block.inlines),
@@ -312,7 +318,7 @@ private fun Block(block: MdBlock, style: TextStyle) {
                 2 -> MaterialTheme.typography.titleMedium
                 else -> MaterialTheme.typography.titleSmall
             },
-            color = p.ink,
+            color = color,
             modifier = Modifier.padding(top = 4.dp),
         )
         is MdBlock.CodeBlock -> Box(Modifier.fillMaxWidth().clip(Shapes.chip).background(p.sunken)) {
@@ -328,7 +334,7 @@ private fun Block(block: MdBlock, style: TextStyle) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(p.outline, Shapes.pill))
             Spacer(Modifier.width(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                block.blocks.forEach { Block(it, style.copy(color = p.inkMuted)) }
+                block.blocks.forEach { Block(it, style, p.inkMuted) }
             }
         }
         is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -341,7 +347,7 @@ private fun Block(block: MdBlock, style: TextStyle) {
                         modifier = Modifier.widthIn(min = 20.dp),
                     )
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        item.forEach { Block(it, style) }
+                        item.forEach { Block(it, style, color) }
                     }
                 }
             }
@@ -353,6 +359,7 @@ private fun Block(block: MdBlock, style: TextStyle) {
                         row.forEach { cell ->
                             Text(
                                 text(cell),
+                                inlineContent = remember(cell) { emoteContent(cell) },
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = if (r == 0) FontWeight.SemiBold else FontWeight.Normal),
                                 color = p.ink,
                                 modifier = Modifier.widthIn(min = 64.dp, max = 220.dp).padding(horizontal = 8.dp, vertical = 5.dp),

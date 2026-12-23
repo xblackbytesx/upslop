@@ -14,6 +14,7 @@ import com.xblackbytesx.upslop.ui.feed.FeedViewModel
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
 import mockwebserver3.Dispatcher
@@ -44,14 +45,19 @@ class CacheTest {
     private val server = MockWebServer()
     private val requests = CopyOnWriteArrayList<String>()
     @Volatile private var failListings = false
+
+    /** A test's own answer for a request, or null for [FakeReddit]'s. */
+    @Volatile private var change: (String) -> String? = { null }
+    private lateinit var fake: FakeReddit
     private lateinit var graph: AppGraph
 
     @Before fun start() {
-        val fake = FakeReddit { server.url("/").toString().trimEnd('/') }
+        fake = FakeReddit { server.url("/").toString().trimEnd('/') }
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val target = request.url.encodedPath + (request.url.encodedQuery?.let { "?$it" } ?: "")
                 requests += target
+                change(target)?.let { return MockResponse.Builder().body(it).build() }
                 if (failListings && target.startsWith("/r/")) return MockResponse.Builder().code(503).body("{}").build()
                 return fake.dispatch(request)
             }
@@ -188,5 +194,42 @@ class CacheTest {
         assertEquals(before, requests.count { it.startsWith("/comments/") })
         assertNotNull(again.state.value.post)
         assertEquals(first.state.value.rows.map { it.key }, again.state.value.rows.map { it.key })
+    }
+
+    @Test fun `a refresh while more is loading leaves paging working`() {
+        val gate = CountDownLatch(1)
+        val six = fake.feed().substringAfter("\"children\":[").removeSuffix("]}}")
+        // More than a page, so the next request is only made when you ask for more.
+        val thirty = (1..5).joinToString(",") { six.replace("t3_p", "t3_$it") }
+        change = { target ->
+            when {
+                !target.startsWith("/hot") -> null
+                "after=" in target -> {
+                    gate.await(5, TimeUnit.SECONDS)
+                    fake.feed().replace("t3_p", "t3_q")
+                }
+                else -> """{"kind":"Listing","data":{"after":"t3_56","children":[$thirty]}}"""
+            }
+        }
+        val vm = FeedViewModel(graph, Feed.FrontPage)
+        until("the first page") { vm.state.value.posts.isNotEmpty() }
+        vm.loadMore()
+        until("the request for more") { requests.any { "after=" in it } }
+        vm.refresh()
+        until("the refresh") { !vm.state.value.refreshing }
+        assertFalse(vm.state.value.loadingMore)
+        gate.countDown()
+        val before = vm.state.value.posts.size
+        vm.loadMore()
+        until("the next page") { vm.state.value.posts.size > before }
+    }
+
+    @Test fun `a comment that comes twice is one row`() {
+        change = { if (it.startsWith("/comments/")) fake.comments().replace("\"id\":\"c5\",\"name\":\"t1_c5\"", "\"id\":\"c4\",\"name\":\"t1_c4\"") else null }
+        val vm = PostViewModel(graph, "p2")
+        until("comments") { vm.state.value.rows.isNotEmpty() }
+        val keys = vm.state.value.rows.map { it.key }
+        assertEquals(keys.distinct(), keys)
+        assertEquals(1, keys.count { it.endsWith("t1_c4") || it == "t1_c4" })
     }
 }

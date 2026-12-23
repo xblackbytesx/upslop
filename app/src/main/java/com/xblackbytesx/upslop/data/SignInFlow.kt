@@ -53,7 +53,7 @@ class SignInFlow(private val graph: AppGraph) {
                     }
                 }
                 // The feed needs the list; a failure here shows on the feed, with a retry.
-                runCatching { graph.following.refresh() }.onFailure { /* shown by the feed */ }
+                runCatching { graph.session.following.refresh() }
             }
             is Auth.Completion.Failed -> if (r.adding) _notice.value = r.message else _step.value = Step.Failed(r.message)
             Auth.Completion.Ignored -> _step.value = before

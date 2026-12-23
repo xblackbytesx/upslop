@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -145,8 +147,8 @@ fun SortSheet(sort: Sort, time: TimeRange, sorts: List<Sort>, onDismiss: () -> U
 }
 
 /**
- * The feeds you can open (decision 5): your merged subscriptions, your
- * multireddits, every subreddit and person you follow, filterable as you
+ * The feeds you can open (decision 5): home, what Reddit keeps for your
+ * account (decision 33), your multireddits, every subreddit and person you follow, filterable as you
  * type. Typing also searches Reddit for subreddits to open or join
  * (decision 36).
  */
@@ -161,9 +163,8 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
     var refreshing by remember { mutableStateOf(false) }
     // With the front page as home nothing else may have fetched the list yet (decision 32).
     LaunchedEffect(Unit) {
-        if (graph.following.snapshot.value.fetchedAt != 0L && !graph.following.isStale) return@LaunchedEffect
         refreshing = true
-        runCatching { graph.following.refresh() }
+        runCatching { graph.following.refreshIfStale() }
         refreshing = false
     }
     fun go(key: NavKey) {
@@ -217,7 +218,7 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Find or search subreddits") },
                     leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                    lineLimits = androidx.compose.foundation.text.input.TextFieldLineLimits.SingleLine,
+                    lineLimits = TextFieldLineLimits.SingleLine,
                     shape = Shapes.pill,
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedBorderColor = Up.palette.outline,
@@ -238,7 +239,7 @@ fun FeedsSheet(graph: AppGraph, onDismiss: () -> Unit) {
                     }
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 32.dp)) {
+            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 32.dp)) {
                 // Your accounts, one tap apart (decision 38).
                 if (q.isEmpty()) {
                     item(key = "accounts-h") { Header("Accounts") }

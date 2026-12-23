@@ -87,15 +87,16 @@ fun ReplyScreen(graph: AppGraph, key: ReplyKey) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     // An edit (decision 35) starts from your comment's text, or from where you left its draft.
-    val draftKey = if (key.edit) graph.replies.editKey(key.parent) else key.parent
-    val text = rememberTextFieldState(graph.replies.draft(draftKey).ifEmpty { if (key.edit) key.body else "" })
+    val session = remember { graph.session }
+    val draftKey = if (key.edit) session.replies.editKey(key.parent) else key.parent
+    val text = rememberTextFieldState(session.replies.draft(draftKey).ifEmpty { if (key.edit) key.body else "" })
     var mode by rememberSaveable { mutableStateOf(Mode.WRITE) }
     var sending by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(mode) { if (mode == Mode.WRITE) focus.requestFocus() }
     // The draft follows your typing, so leaving (or the app being closed in the background) loses nothing.
     LaunchedEffect(text) {
-        snapshotFlow { text.text.toString() }.collect { graph.replies.keep(draftKey, if (key.edit && it == key.body) "" else it) }
+        snapshotFlow { text.text.toString() }.collect { session.replies.keep(draftKey, if (key.edit && it == key.body) "" else it) }
     }
 
     val body = text.text.toString().trim()
@@ -105,9 +106,9 @@ fun ReplyScreen(graph: AppGraph, key: ReplyKey) {
         sending = true
         scope.launch {
             try {
-                // On the app's scope: leaving mid-send must not cut off a request Reddit may already have.
-                graph.scope.async {
-                    if (key.edit) graph.replies.edit(key.parent, body, key.op) else graph.replies.send(key.parent, body, key.op)
+                // On the account's scope: leaving mid-send must not cut off a request Reddit may already have.
+                session.scope.async {
+                    if (key.edit) session.replies.edit(key.parent, body, key.op) else session.replies.send(key.parent, body, key.op)
                 }.await()
                 haptics.confirm()
                 nav.back()

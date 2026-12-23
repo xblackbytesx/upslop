@@ -4,10 +4,12 @@
 package com.xblackbytesx.upslop.security
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
-import android.security.keystore.KeyPermanentlyInvalidatedException
+import java.security.ProviderException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -66,8 +68,8 @@ class SecretBox(private val alias: String = "upslop.secrets.v2", private val old
             OLD_VERSION -> true
             else -> throw SecretUnavailable("unknown format", permanent = true)
         }
-        val key = (if (old) existingKey(oldAlias) else existingKey(alias)) ?: throw SecretUnavailable("key missing", permanent = true)
         return try {
+            val key = existingKey(if (old) oldAlias else alias) ?: throw SecretUnavailable("key missing", permanent = true)
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 1, IV_BYTES))
             cipher.updateAAD(aad.toByteArray())
@@ -76,19 +78,19 @@ class SecretBox(private val alias: String = "upslop.secrets.v2", private val old
             throw SecretUnavailable(e.javaClass.simpleName, permanent = true)
         } catch (e: AEADBadTagException) {
             throw SecretUnavailable(e.javaClass.simpleName, permanent = true)
-        } catch (e: java.security.GeneralSecurityException) {
+        } catch (e: GeneralSecurityException) {
             throw SecretUnavailable(e.javaClass.simpleName, permanent = false)
-        } catch (e: java.security.ProviderException) {
+        } catch (e: ProviderException) {
             throw SecretUnavailable(e.javaClass.simpleName, permanent = false)
         }
     }
 
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
-    private fun existingKey(name: String = alias): SecretKey? = (keyStore().getEntry(name, null) as? KeyStore.SecretKeyEntry)?.secretKey
+    private fun existingKey(name: String): SecretKey? = (keyStore().getEntry(name, null) as? KeyStore.SecretKeyEntry)?.secretKey
 
     @Synchronized
-    private fun key(): SecretKey = existingKey() ?: generate(strongBox = true)
+    private fun key(): SecretKey = existingKey(alias) ?: generate(strongBox = true)
 
     private fun generate(strongBox: Boolean): SecretKey {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

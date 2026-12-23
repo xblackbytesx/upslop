@@ -14,9 +14,11 @@ import com.xblackbytesx.upslop.reddit.Wire
 import com.xblackbytesx.upslop.security.SecretCodec
 import com.xblackbytesx.upslop.security.SecretUnavailable
 import java.io.File
+import java.io.IOException
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -115,7 +117,7 @@ class Auth(
             // A different app: the old grant belongs to the old app.
             current == null || current.clientId != config.clientId || current.redirectUri != config.redirectUri -> {
                 val fresh = StoredAccount(UUID.randomUUID().toString(), config.clientId, config.redirectUri)
-                write(stored.copy(accounts = stored.accounts.filterNot { it.id == current?.id && !it.signedIn } + fresh, active = fresh.id))
+                change { s -> s.copy(accounts = s.accounts.filterNot { it.id == current?.id && !it.signedIn } + fresh, active = fresh.id) }
                 fresh.id
             }
             else -> current.id
@@ -132,7 +134,7 @@ class Auth(
         if (current?.clientId == config.clientId && current.redirectUri == config.redirectUri) return
         if (current?.signedIn == true) return
         val fresh = StoredAccount(UUID.randomUUID().toString(), config.clientId, config.redirectUri)
-        write(stored.copy(accounts = stored.accounts.filterNot { it.id == current?.id } + fresh, active = fresh.id))
+        change { s -> s.copy(accounts = s.accounts.filterNot { it.id == current?.id } + fresh, active = fresh.id) }
     }
 
     sealed interface Completion {
@@ -173,12 +175,19 @@ class Auth(
                     val acct = base.copy(username = name, sealedRefresh = seal(refresh, base.id), redirectUri = config.redirectUri)
                     access[acct.id] = tokens
                     // A record made for this sign-in that turned out to be another account goes.
-                    val rest = stored.accounts.filterNot { it.id == acct.id || (it.id == pending.accountId && !it.signedIn) }
-                    write(StoredAccounts(rest + acct, acct.id))
+                    change { s ->
+                        val rest = s.accounts.filterNot { it.id == acct.id || (it.id == pending.accountId && !it.signedIn) }
+                        StoredAccounts(rest + acct, acct.id)
+                    }
                     Completion.Done(name, adding, again = adding && same?.signedIn == true)
                 }
             } catch (e: RedditException) {
                 Completion.Failed(e.message ?: "Sign-in failed.", adding)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // No connection, or the Keystore refused to seal the token: say so, never leave the screen signing in.
+                Completion.Failed(if (e is IOException) "Can't reach Reddit. Check your connection." else "Sign-in failed (${e.javaClass.simpleName}).", adding)
             }
             OAuth.Callback.Foreign -> Completion.Ignored
         }
@@ -187,7 +196,7 @@ class Auth(
     /** Shows [id]'s content from now on (decision 38). */
     fun switchTo(id: String) {
         if (stored.accounts.none { it.id == id } || stored.active == id) return
-        write(stored.copy(active = id))
+        change { it.copy(active = id) }
     }
 
     /**
@@ -215,13 +224,21 @@ class Auth(
         val token = refresh.decodeToString()
         try {
             val fresh = tokenApi.refresh(acct.config, token)
+            // Signed out meanwhile: the answer is nobody's.
+            if (stored.accounts.none { it.id == id && it.sealedRefresh == sealed }) throw SignInRequired("Not signed in.")
             access[id] = fresh
             val next = fresh.refreshToken ?: token
-            // A new refresh token, or one still sealed under the old key (decision 37): seal it now.
-            if (next != token || old) update(acct.copy(sealedRefresh = seal(next, acct.id)))
+            // A new refresh token, or one still sealed under the old key (decision 37): seal it now,
+            // unless you signed out while Reddit was answering.
+            // Not sealed (a locked phone)? This request can still go ahead; the next refresh tries again.
+            if (next != token || old) {
+                runCatching { seal(next, acct.id) }.onSuccess { new ->
+                    change { s -> s.with(id) { a -> if (a.sealedRefresh == sealed) a.copy(sealedRefresh = new) else a } }
+                }
+            }
             fresh.accessToken
         } catch (e: SignInRequired) {
-            signedOut(acct.id, "Reddit no longer accepts the sign-in of u/${acct.username}. Connect again.")
+            if (stored.accounts.any { it.id == id && it.sealedRefresh == sealed }) signedOut(acct.id, "Reddit no longer accepts the sign-in of u/${acct.username}. Connect again.")
             throw e
         }
     }
@@ -229,49 +246,43 @@ class Auth(
     /**
      * Signs [id] out (and tells Reddit, best effort). Another signed-in
      * account takes its place; with none left the client id stays for
-     * next time. Returns the id whose data can go, or null when it stays.
+     * next time. [forget] deletes that account's data; it runs before
+     * Reddit is told, which may take a while.
      */
-    suspend fun signOut(id: String? = stored.active): String? {
-        val acct = stored.accounts.firstOrNull { it.id == id } ?: return null
+    suspend fun signOut(id: String? = stored.active, forget: suspend (String) -> Unit = {}) {
+        val acct = stored.accounts.firstOrNull { it.id == id } ?: return
         val refresh = acct.sealedRefresh?.let { runCatching { secrets.open(Base64.getDecoder().decode(it), acct.id).decodeToString() }.getOrNull() }
         access.remove(acct.id)
-        val others = stored.accounts.filter { it.id != acct.id }
-        val next = others.firstOrNull { it.signedIn }
-        if (next != null || others.isNotEmpty()) {
-            write(StoredAccounts(others, if (stored.active == acct.id) next?.id ?: others.first().id else stored.active))
-        } else {
-            write(StoredAccounts(listOf(acct.copy(sealedRefresh = null, username = null)), acct.id))
+        change { s ->
+            val others = s.accounts.filter { it.id != acct.id }
+            when {
+                others.isEmpty() -> StoredAccounts(listOf(acct.copy(sealedRefresh = null, username = null)), acct.id)
+                s.active == acct.id -> StoredAccounts(others, (others.firstOrNull { it.signedIn } ?: others.first()).id)
+                else -> s.copy(accounts = others)
+            }
         }
+        forget(acct.id)
         // Offline is fine: the token is already gone from this phone.
-        if (refresh != null) runCatching { tokenApi.revoke(acct.config, refresh) }.onFailure { }
-        return acct.id
-    }
-
-    /** Forgets everything, the app's client id included. Returns the ids whose data can go. */
-    suspend fun forgetApp(): List<String> {
-        val ids = stored.accounts.map { it.id }
-        for (id in ids) signOut(id)
-        file.delete()
-        pendingFile.delete()
-        stored = StoredAccounts()
-        _accounts.value = emptyList()
-        _state.value = AuthState.NoApp
-        return ids
+        if (refresh != null) runCatching { tokenApi.revoke(acct.config, refresh) }
     }
 
     /** Reddit or the Keystore ended [id]'s sign-in: it stays listed, to sign in again. */
     private fun signedOut(id: String, problem: String) {
         access.remove(id)
         val acct = stored.accounts.firstOrNull { it.id == id } ?: return
-        update(acct.copy(sealedRefresh = null))
+        change { it.with(id) { a -> a.copy(sealedRefresh = null) } }
         if (stored.active == id) _state.value = AuthState.Ready(acct.config, problem)
     }
 
     private fun seal(token: String, aad: String): String = Base64.getEncoder().encodeToString(secrets.seal(token.encodeToByteArray(), aad))
 
-    private fun update(a: StoredAccount) = write(stored.copy(accounts = stored.accounts.map { if (it.id == a.id) a else it }))
+    private fun StoredAccounts.with(id: String, f: (StoredAccount) -> StoredAccount) =
+        copy(accounts = accounts.map { if (it.id == id) f(it) else it })
 
-    private fun write(s: StoredAccounts) {
+    /** Every change goes through here, one at a time: a token refresh in the background may meet a switch or a sign-out. */
+    @Synchronized
+    private fun change(f: (StoredAccounts) -> StoredAccounts) {
+        val s = f(stored)
         stored = s
         AtomicFile.write(file, Wire.json.encodeToString(StoredAccounts.serializer(), s))
         _state.value = stateOf(s)

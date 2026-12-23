@@ -54,9 +54,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -84,8 +86,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
@@ -147,14 +147,22 @@ private fun itemsOf(post: Post): List<ViewerItem> = when (val m = post.media) {
 @Composable
 fun MediaViewer(graph: AppGraph, postName: String, startIndex: Int) {
     val nav = LocalNav.current
-    val post by produceState(graph.posts.get(postName), postName) {
+    var failed by remember { mutableStateOf(false) }
+    val session = remember { graph.session }
+    val post by produceState(session.posts.get(postName), postName) {
         if (value == null) {
-            value = runCatching { graph.api.postsById(listOf(postName)).firstOrNull() }.getOrNull()?.also { graph.posts.put(it) }
+            value = runCatching { session.api.postsById(listOf(postName)).firstOrNull() }.getOrNull()?.also { session.posts.put(it) }
+            failed = value == null
         }
     }
     val p = post
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (p == null) {
+        if (failed) {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Couldn't load this post.", style = MaterialTheme.typography.bodyLarge, color = Color.White)
+                TextButton(onClick = { nav.back() }) { Text("Close", color = Color.White) }
+            }
+        } else if (p == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
         } else {
             Viewer(graph, remember(p) { itemsOf(p) }, p, startIndex) { nav.back() }
@@ -192,12 +200,13 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val threshold = height * 0.14f
-        val progress = (abs(drag.value) / (height * 0.5f)).coerceIn(0f, 1f)
+        // Read while drawing only, so following the finger doesn't recompose the viewer.
+        fun progress() = (abs(drag.value) / (height * 0.5f)).coerceIn(0f, 1f)
+        val resting by remember(height) { derivedStateOf { progress() < 0.05f } }
         val zoomed = zooms[pager.currentPage]?.zoomed == true
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 1f - progress))
                 .draggable(
                     orientation = Orientation.Vertical,
                     enabled = !zoomed,
@@ -223,7 +232,7 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
                 pager,
                 modifier = Modifier.fillMaxSize().graphicsLayer {
                     translationY = drag.value
-                    val s = 1f - progress * 0.12f
+                    val s = 1f - progress() * 0.12f
                     scaleX = s
                     scaleY = s
                 },
@@ -248,7 +257,7 @@ private fun Viewer(graph: AppGraph, items: List<ViewerItem>, post: Post?, startI
                     ImagePage(post, page, item, item.picture, graph.settings.current.dataSaver, zoom) { chrome = !chrome }
                 }
             }
-            AnimatedVisibility(chrome && progress < 0.05f, enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
+            AnimatedVisibility(chrome && resting, enter = fadeIn(tween(160)), exit = fadeOut(tween(160))) {
                 if (post != null) {
                     Chrome(graph, post, items, pager.currentPage, fill, { fill = !fill }, close)
                 } else {
@@ -312,6 +321,8 @@ private fun VideoPage(
     val playback = graph.playback
     val video = item.video!!
     val key = videoKey(post, page)
+    // Each page for itself, so a page going away can't pause the one you swiped to.
+    val owner = "viewer#$page"
     // Decided once, as the viewer opens: the preview's state at the tap.
     val startOver = remember(key) {
         playback.currentKey == key && playback.muted && video.hasAudio && !video.isGif
@@ -320,12 +331,15 @@ private fun VideoPage(
     LaunchedEffect(active) {
         if (active) {
             playback.claim(
-                OWNER, key, video,
+                owner, key, video,
                 muted = video.isGif || !video.hasAudio,
                 fromStart = startOver && !claimed,
                 speed = playback.viewerSpeed,
             )
             claimed = true
+        } else {
+            // Swiped to a picture: the video must not play on out of sight.
+            playback.release(owner)
         }
     }
     val playing = active && playback.currentKey == key
@@ -357,10 +371,8 @@ private fun VideoPage(
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { playback.release(OWNER) } }
+    DisposableEffect(Unit) { onDispose { playback.release(owner) } }
 }
-
-private const val OWNER = "viewer"
 
 @OptIn(UnstableApi::class)
 @Composable

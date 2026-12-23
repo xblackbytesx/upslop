@@ -3,17 +3,23 @@
 
 package com.xblackbytesx.upslop
 
+import android.os.Looper
+import androidx.lifecycle.ViewModelStore
 import com.xblackbytesx.upslop.data.AuthState
 import com.xblackbytesx.upslop.data.InboxNotifier
 import com.xblackbytesx.upslop.data.Session
 import com.xblackbytesx.upslop.data.StoredAccount
 import com.xblackbytesx.upslop.data.StoredAccounts
+import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.InboxItem
 import com.xblackbytesx.upslop.reddit.Wire
+import com.xblackbytesx.upslop.ui.feed.FeedViewModel
 import java.io.File
+import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockWebServer
 import org.junit.After
@@ -27,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -140,5 +147,43 @@ class AccountsTest {
         assertTrue(g.inbox.askedForPermission)
         assertFalse(File(context.noBackupFilesDir, "following.json").exists())
         assertFalse(File(context.cacheDir, "content").exists())
+    }
+
+    private fun until(what: String, done: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!done()) {
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10))
+            if (System.currentTimeMillis() > end) throw AssertionError("timed out waiting for $what")
+            Thread.sleep(10)
+        }
+    }
+
+    private fun feedsOf(id: String) =
+        File(Session.dir(context.cacheDir, id), "content/feeds").listFiles()?.count { it.name.endsWith(".json.gz") } ?: 0
+
+    @Test fun `a feed left by a switch is saved with the account it came from`() {
+        twoAccounts()
+        val g = graph()
+        val store = ViewModelStore()
+        val vm = FeedViewModel(g, Feed.FrontPage)
+        store.put("feed", vm)
+        until("alice's feed") { vm.state.value.posts.isNotEmpty() }
+        until("the first save") { feedsOf("a") == 1 }
+        g.switchTo("b")
+        // A vote or a scroll before the switch: the feed saves itself once more as it goes.
+        store.clear()
+        repeat(30) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10) }
+        assertEquals("nothing of alice's in bob's cache", 0, feedsOf("b"))
+    }
+
+    @Test fun `nothing is written for an account after it signed out`() {
+        twoAccounts()
+        val g = graph()
+        val alice = g.session
+        runBlocking { g.signOut("a") }
+        val late = alice.scope.launch { alice.following.refresh() }
+        runBlocking { late.join() }
+        assertTrue(late.isCancelled)
+        assertFalse(Session.dir(context.noBackupFilesDir, "a").exists())
     }
 }

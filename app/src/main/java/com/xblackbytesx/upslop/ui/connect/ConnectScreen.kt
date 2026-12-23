@@ -73,14 +73,14 @@ import com.xblackbytesx.upslop.data.ConfigBackup
 import com.xblackbytesx.upslop.data.SignInFlow
 import com.xblackbytesx.upslop.reddit.ClientConfig
 import com.xblackbytesx.upslop.reddit.OAuth
+import com.xblackbytesx.upslop.ui.common.CONFIG_TYPES
 import com.xblackbytesx.upslop.ui.common.openInBrowser
+import com.xblackbytesx.upslop.ui.common.readConfig
 import com.xblackbytesx.upslop.ui.theme.Motion
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Bring your own key (decision 2): you create an "installed app" on
@@ -115,10 +115,7 @@ fun ConnectScreen(graph: AppGraph) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readNBytes(ConfigBackup.MAX_BYTES + 1) } }.getOrNull()
-            }
-            when (val parsed = bytes?.let(ConfigBackup::parse) ?: ConfigBackup.Parsed.Bad("Couldn't read that file.")) {
+            when (val parsed = readConfig(context, uri)) {
                 is ConfigBackup.Parsed.Bad -> {
                     haptics.reject()
                     importNote = parsed.reason
@@ -277,7 +274,7 @@ fun ConnectScreen(graph: AppGraph) {
             }
         }
         Spacer(Modifier.height(4.dp))
-        TextButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+        TextButton(onClick = { importer.launch(CONFIG_TYPES) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text("Import a config backup")
         }
         Spacer(Modifier.height(16.dp))

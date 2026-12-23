@@ -11,10 +11,11 @@ import com.xblackbytesx.upslop.reddit.Sort
 import com.xblackbytesx.upslop.reddit.TimeRange
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
@@ -47,7 +48,10 @@ class ContentCache(
 ) {
     private val feeds = File(root, "feeds")
     private val threads = File(root, "threads")
-    private val writes = AtomicInteger()
+    private var writes = 0
+
+    /** One write at a time: two for the same feed would share its temp file and leave a broken one. */
+    private val lock = Mutex()
 
     suspend fun feed(feed: Feed, sort: Sort, time: TimeRange): CachedFeed? =
         read(File(feeds, feedKey(feed, sort, time)), CachedFeed.serializer())
@@ -65,17 +69,19 @@ class ContentCache(
     /** Bytes on disk now. */
     suspend fun size(): Long = withContext(Dispatchers.IO) { files().sumOf { it.length() } }
 
-    suspend fun clear() = withContext(Dispatchers.IO) { files().forEach { it.delete() } }
+    suspend fun clear() = withContext(Dispatchers.IO) { lock.withLock { files().forEach { it.delete() } } }
 
     /** Rolling retention: old entries first, then the least recently opened until it fits. */
-    suspend fun trim() = withContext(Dispatchers.IO) {
+    suspend fun trim() = withContext(Dispatchers.IO) { lock.withLock { trimNow() } }
+
+    private fun trimNow() {
         val now = clock()
         for (f in files()) {
             val days = if (f.parentFile == threads) THREAD_DAYS else FEED_DAYS
             if (now - f.lastModified() > days * DAY_MS) f.delete()
         }
         var total = files().sumOf { it.length() }
-        if (total <= maxBytes) return@withContext
+        if (total <= maxBytes) return
         for (f in files().sortedBy { it.lastModified() }) {
             total -= f.length()
             f.delete()
@@ -101,8 +107,8 @@ class ContentCache(
         value
     }
 
-    private suspend fun <T> write(file: File, serializer: KSerializer<T>, value: T) {
-        withContext(Dispatchers.IO) {
+    private suspend fun <T> write(file: File, serializer: KSerializer<T>, value: T) = withContext(Dispatchers.IO) {
+        lock.withLock {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, file.name + ".tmp")
             GZIPOutputStream(tmp.outputStream().buffered()).use { it.write(json.encodeToString(serializer, value).encodeToByteArray()) }
@@ -111,8 +117,8 @@ class ContentCache(
                 tmp.renameTo(file)
             }
             file.setLastModified(clock())
+            if (++writes % TRIM_EVERY == 0) trimNow()
         }
-        if (writes.incrementAndGet() % TRIM_EVERY == 0) trim()
     }
 
     private fun versionOf(value: Any) = when (value) {
@@ -123,7 +129,7 @@ class ContentCache(
 
     companion object {
         /** Bump when a model change would read old files wrongly instead of failing. */
-        const val VERSION = 1
+        const val VERSION = 2
 
         /** Opened this recently, the cache is shown and Reddit isn't asked at all. */
         const val FRESH_MS = 2 * 60_000L

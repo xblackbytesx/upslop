@@ -9,15 +9,18 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.core.net.toUri
 import com.xblackbytesx.upslop.reddit.Feed
+import java.net.URI
 
 /**
  * Opens [url] in a Custom Tab of your default browser when it supports
  * them, else in the browser itself. No WebView of our own: your browser
  * keeps its own cookies, blockers and password manager (decision 9).
- * The Custom Tabs extras are set by hand, so no library is needed.
+ * The Custom Tabs extras are set by hand, so no library is needed. A link
+ * that is not one for the web ([webUrl]) does nothing.
  */
 fun openInBrowser(context: Context, url: String, ephemeral: Boolean = false) {
-    val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+    val target = webUrl(url) ?: return
+    val intent = Intent(Intent.ACTION_VIEW, target.toUri()).apply {
         putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
         // The tab's own share button stays off; the post has its own.
         putExtra("androidx.browser.customtabs.extra.SHARE_STATE", 2)
@@ -31,6 +34,18 @@ fun openInBrowser(context: Context, url: String, ephemeral: Boolean = false) {
     } catch (_: ActivityNotFoundException) {
         // No browser at all; nothing sensible to do.
     }
+}
+
+/**
+ * [url] as something a browser (or mail app) may be handed. Links come from
+ * strangers' comments, so any other scheme, which could reach into another
+ * app, is refused (null). A path alone is Reddit's own.
+ */
+fun webUrl(url: String): String? = when {
+    url.startsWith("//") -> "https:$url"
+    url.startsWith("/") -> "https://www.reddit.com$url"
+    url.substringBefore(':', "").lowercase() in setOf("https", "http", "mailto") -> url
+    else -> null
 }
 
 fun share(context: Context, title: String, url: String) {
@@ -66,7 +81,7 @@ sealed interface RedditLink {
         fun parse(url: String): RedditLink? {
             bareSub.matchEntire(url)?.let { return ToFeed(Feed.Sub(it.groupValues[1])) }
             bareUser.matchEntire(url)?.let { return ToUser(it.groupValues[1]) }
-            val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+            val uri = runCatching { URI(url) }.getOrNull() ?: return null
             if (uri.scheme != null && uri.scheme != "https" && uri.scheme != "http") return null
             val host = uri.host?.lowercase()
             if (host != null && host !in hosts) return null

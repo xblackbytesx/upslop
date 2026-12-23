@@ -46,7 +46,8 @@ object OAuth {
     /**
      * Every scope the roadmap needs through M3, asked for once so a later
      * milestone does not send you back through the consent screen
-     * (decision 3). Nothing here reads mail or edits your account settings.
+     * (decision 3). "privatemessages" is the inbox and replies to messages (decisions 33 and 34).
+     * Nothing here edits your account settings.
      */
     val SCOPES = listOf(
         "identity", "read", "mysubreddits", "vote", "save", "history",

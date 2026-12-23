@@ -60,6 +60,8 @@ class FeedViewModel(
     val feed: Feed,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
+    /** The account this feed belongs to, for as long as it lives: it saves its last copy after a switch (decision 38). */
+    private val session = graph.session
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<FeedState> = _state.asStateFlow()
 
@@ -99,7 +101,7 @@ class FeedViewModel(
     /** Pull to refresh: always asks Reddit, and the answer replaces the list. */
     fun refresh() {
         val gen = restart()
-        _state.update { it.copy(refreshing = true, error = null, newPosts = false) }
+        _state.update { it.copy(refreshing = true, loadingMore = false, error = null, newPosts = false) }
         job = viewModelScope.launch { first(gen, background = false, refreshList = true) }
     }
 
@@ -145,13 +147,13 @@ class FeedViewModel(
                     _state.update { it.copy(loadingMore = false, end = true) }
                     return@launch
                 }
-                val more = withIcons(filter(p.next(PAGE)))
+                val more = next(p)
                 if (gen != generation) return@launch
-                graph.posts.put(more)
+                session.posts.put(more)
                 remember(p)
                 _state.update {
                     it.copy(
-                        posts = (it.posts + more).distinctBy { x -> x.name }, loadingMore = false, end = p.exhausted, skipped = skipped(),
+                        posts = (it.posts + more).distinctBy { x -> x.name }, loadingMore = false, end = p.exhausted || (more.isEmpty() && !p.incomplete), skipped = skipped(),
                         notice = if (p.incomplete) PARTIAL else it.notice,
                     )
                 }
@@ -185,14 +187,14 @@ class FeedViewModel(
         }
         job = viewModelScope.launch {
             val s = _state.value
-            val cached = graph.content.feed(feed, s.sort, s.time)
+            val cached = session.content.feed(feed, s.sort, s.time)
             if (gen != generation) return@launch
             val posts = cached?.posts?.let(::filter).orEmpty()
             if (cached == null || posts.isEmpty()) {
                 first(gen, background = false, refreshList = false)
                 return@launch
             }
-            graph.posts.put(posts)
+            session.posts.put(posts)
             listed()?.let { subscriptions = it }
             _state.update { it.copy(posts = posts, loading = false, followsNothing = false, skipped = skipped(), replaced = it.replaced + 1) }
             if (clock() - cached.savedAt >= ContentCache.FRESH_MS) first(gen, background = true, refreshList = false)
@@ -221,12 +223,12 @@ class FeedViewModel(
                 _state.update { it.copy(posts = emptyList(), loading = false, refreshing = false, end = true, followsNothing = true) }
                 return
             }
-            val first = withIcons(filter(fresh.next(PAGE)))
+            val first = next(fresh)
             if (gen != generation) return
             remember(fresh)
-            graph.posts.put(first)
+            session.posts.put(first)
             // Reddit's votes and saves, unless yours are newer than its answer (decision 30).
-            graph.interactions.reconcile(first.map { Seen(it.name, it.vote, it.saved) })
+            session.interactions.reconcile(first.map { Seen(it.name, it.vote, it.saved) })
             val shown = _state.value.posts
             pager = fresh
             if (background && !atTop && shown.isNotEmpty()) {
@@ -240,7 +242,7 @@ class FeedViewModel(
                 pending = null
                 _state.update {
                     it.copy(
-                        posts = first, loading = false, refreshing = false, end = fresh.exhausted,
+                        posts = first, loading = false, refreshing = false, end = fresh.exhausted || (first.isEmpty() && !fresh.incomplete),
                         followsNothing = false, skipped = skipped(), newPosts = false, replaced = it.replaced + 1,
                         notice = if (fresh.incomplete) PARTIAL else it.notice,
                     )
@@ -259,26 +261,36 @@ class FeedViewModel(
         }
     }
 
+    /**
+     * The next posts to show. Hidden NSFW posts can empty a whole page, so it
+     * looks a little further, but not through all of a feed that has nothing
+     * else: requests are counted (decision 10). Empty means the end.
+     */
+    private suspend fun next(pager: MergedFeed): List<Post> {
+        repeat(HIDDEN_PAGES) {
+            val posts = withIcons(filter(pager.next(PAGE)))
+            if (posts.isNotEmpty() || pager.exhausted || pager.incomplete) return posts
+        }
+        return emptyList()
+    }
+
     /** The pager for this feed, or null when you follow nothing. */
     private suspend fun newPager(refreshList: Boolean): MergedFeed? {
         val s = _state.value
         return when (feed) {
             is Feed.Following -> {
-                val following = graph.following
-                val snapshot = if (following.snapshot.value.fetchedAt == 0L) {
-                    // Never fetched: nothing to go on, so this one wait is needed.
-                    following.refresh()
-                } else {
-                    // Refreshed beside the posts, never in front of them (decision 29): changes show on the next load.
-                    // A failure there keeps the last good copy; the app scope logs it.
-                    if (refreshList || following.isStale) graph.scope.launch { following.refresh() }
-                    following.snapshot.value
-                }
+                val following = session.following
+                // Only a list that was never fetched is waited for: there is nothing else to go on.
+                val known = following.snapshot.value.fetchedAt != 0L
+                val snapshot = following.ensure()
+                // Refreshed beside the posts, never in front of them (decision 29): changes show on the next load.
+                // A failure there keeps the last good copy; the app scope logs it.
+                if (known) refreshFollowing(refreshList)
                 val names = snapshot.subreddits.map { it.name }
                 subscriptions = names
                 icons = snapshot.subreddits.associate { it.name.lowercase() to it.iconUrl }
                 if (names.isEmpty()) return null
-                val skip = graph.unavailable.current(names)
+                val skip = session.unavailable.current(names)
                 val available = names.filterNot { it in skip }
                 if (available.isEmpty()) throw RedditException(404, "Reddit couldn't find any of the subreddits you follow.")
                 // People you follow come with everything they post, not only their profile's posts (decision 36).
@@ -286,27 +298,31 @@ class FeedViewModel(
                 MergedFeed(MergedFeed.paths(subs) + people.map { MergedFeed.personPath(it.removePrefix("u_")) }, s.sort) { path, after ->
                     // The first page needs at most PAGE posts from any one listing: ask for no more, so it comes quickly.
                     val limit = if (after == null) PAGE else HOME_LIMIT
-                    MergedFeed.personOf(path)?.let { graph.api.userPosts(it, s.sort, s.time, after, limit) }
-                        ?: graph.api.posts(path, s.sort, s.time, after, limit = limit, detail = false)
+                    MergedFeed.personOf(path)?.let { session.api.userPosts(it, s.sort, s.time, after, limit) }
+                        ?: session.api.posts(path, s.sort, s.time, after, limit = limit, detail = false)
                 }
             }
             // One listing Reddit puts together: no subscription list to wait for, no names to search (decision 32).
             is Feed.FrontPage -> {
                 // The feeds sheet still lists your subreddits: keep that list fresh beside the posts.
-                if (refreshList || graph.following.isStale) graph.scope.launch { graph.following.refresh() }
+                refreshFollowing(refreshList)
                 // Reddit's front page shows only what people you follow post on their profile; their other posts are added here (decision 36).
                 val people = listed().orEmpty()
                 subscriptions = people
-                val skip = graph.unavailable.current(people)
+                val skip = session.unavailable.current(people)
                 val paths = listOf("") + people.filterNot { it in skip }.map { MergedFeed.personPath(it.removePrefix("u_")) }
                 MergedFeed(paths, s.sort) { path, after ->
-                    MergedFeed.personOf(path)?.let { graph.api.userPosts(it, s.sort, s.time, after, if (after == null) PAGE else 25) }
-                        ?: graph.api.posts(path, s.sort, s.time, after)
+                    MergedFeed.personOf(path)?.let { session.api.userPosts(it, s.sort, s.time, after, if (after == null) PAGE else 25) }
+                        ?: session.api.posts(path, s.sort, s.time, after)
                 }
             }
-            is Feed.Sub -> MergedFeed(listOf("/r/${feed.name}"), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
-            is Feed.Multi -> MergedFeed(listOf(feed.path), s.sort) { path, after -> graph.api.posts(path, s.sort, s.time, after) }
+            is Feed.Sub -> MergedFeed(listOf("/r/${feed.name}"), s.sort) { path, after -> session.api.posts(path, s.sort, s.time, after) }
+            is Feed.Multi -> MergedFeed(listOf(feed.path), s.sort) { path, after -> session.api.posts(path, s.sort, s.time, after) }
         }
+    }
+
+    private fun refreshFollowing(now: Boolean) {
+        session.scope.launch { if (now) session.following.refresh() else session.following.refreshIfStale() }
     }
 
     /** Home asks without sr_detail; the icons come from your subscription list. */
@@ -316,8 +332,8 @@ class FeedViewModel(
     private fun save() {
         val s = _state.value
         if (s.posts.isEmpty()) return
-        val posts = graph.interactions.applied(s.posts.take(ContentCache.MAX_POSTS))
-        graph.scope.launch { graph.content.putFeed(feed, s.sort, s.time, posts) }
+        val posts = session.interactions.applied(s.posts.take(ContentCache.MAX_POSTS))
+        session.scope.launch { session.content.putFeed(feed, s.sort, s.time, posts) }
     }
 
     /**
@@ -326,7 +342,7 @@ class FeedViewModel(
      * (decision 36), nothing elsewhere.
      */
     private fun listed(): List<String>? {
-        val subs = graph.following.snapshot.value.subreddits
+        val subs = session.following.snapshot.value.subreddits
         return when (feed) {
             is Feed.Following -> subs.map { it.name }
             is Feed.FrontPage -> subs.filter { it.isProfile }.map { it.name }
@@ -335,11 +351,11 @@ class FeedViewModel(
     }
 
     private fun remember(pager: MergedFeed) {
-        if (feed is Feed.Following || feed is Feed.FrontPage) graph.unavailable.add(pager.skipped, subscriptions)
+        if (feed is Feed.Following || feed is Feed.FrontPage) session.unavailable.add(pager.skipped, subscriptions)
     }
 
     private fun skipped(): List<String> =
-        if (feed is Feed.Following || feed is Feed.FrontPage) graph.unavailable.current(subscriptions).sortedBy { it.lowercase() } else emptyList()
+        if (feed is Feed.Following || feed is Feed.FrontPage) session.unavailable.current(subscriptions).sortedBy { it.lowercase() } else emptyList()
 
     private fun filter(posts: List<Post>): List<Post> =
         if (graph.settings.current.nsfw == NsfwMode.HIDE) posts.filterNot { it.over18 } else posts
@@ -352,6 +368,8 @@ class FeedViewModel(
 
     companion object {
         const val PAGE = 25
+        /** Pages looked through for one that is not all hidden: two or three requests. */
+        private const val HIDDEN_PAGES = 8
 
         /** Posts per later request on home: one answer covers up to 80 subreddits, so take Reddit's maximum. */
         const val HOME_LIMIT = 100

@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.CardMediaShape
+import com.xblackbytesx.upslop.data.Settings
 import com.xblackbytesx.upslop.reddit.CommentSort
 import com.xblackbytesx.upslop.reddit.InlineMedia
 import com.xblackbytesx.upslop.reddit.Media
@@ -77,7 +78,6 @@ import com.xblackbytesx.upslop.ui.ReplyKey
 import com.xblackbytesx.upslop.ui.common.Format
 import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import com.xblackbytesx.upslop.ui.common.WaitingNote
-import com.xblackbytesx.upslop.ui.feed.Centered
 import com.xblackbytesx.upslop.ui.feed.Message
 import com.xblackbytesx.upslop.ui.markdown.InlineMediaHost
 import com.xblackbytesx.upslop.ui.markdown.LinkHandler
@@ -150,12 +150,14 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
             vm.delete(name)
         }
     }
-    // Your reply, once sent: scroll to it (the post, the sort row and "Show all comments" come first).
+    // The post, the sort row and "Show all comments" come before the comments.
+    val firstRow = (if (post != null) 2 else 0) + (if (state.focused) 1 else 0)
+    // Your reply, once sent: scroll to it.
     LaunchedEffect(state.jumpTo, state.rows) {
         val name = state.jumpTo ?: return@LaunchedEffect
         val i = state.rows.indexOfFirst { it.key == name }
         if (i < 0) return@LaunchedEffect
-        list.animateScrollToItem(i + (if (post != null) 2 else 0) + (if (state.focused) 1 else 0))
+        list.animateScrollToItem(firstRow + i)
         vm.jumped()
     }
 
@@ -224,7 +226,7 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
                         }
                         state.rows.isEmpty() && state.error != null -> item(key = "error") {
                             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Message("Couldn't load the comments", state.error.orEmpty())
+                                Message(if (post == null) "Couldn't open this post" else "Couldn't load the comments", state.error.orEmpty())
                                 TextButton(onClick = { vm.refresh() }) { Text("Try again") }
                             }
                         }
@@ -250,7 +252,7 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
                                     )
                                 } else null,
                                 onReply = if (canReply) {
-                                    { nav.go(ReplyKey(row.comment.name, "u/${row.comment.author}", Format.preview(row.comment.body, 400), op = post?.author)) }
+                                    { nav.go(ReplyKey(row.comment.name, "u/${row.comment.author}", Format.preview(row.comment.body, 400), op = post.author)) }
                                 } else null,
                             ) {
                                 haptics.tick()
@@ -266,16 +268,9 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
                         y = settings.jumpButtonY,
                         onMoved = { x, y -> graph.settings.update { it.copy(jumpButtonX = x, jumpButtonY = y) } },
                         list = list,
-                        // The post and the sort row come before the comments.
-                        firstRow = if (post != null) 2 else 0,
+                        firstRow = firstRow,
                         rows = state.rows,
                     )
-                }
-                if (post == null && !state.loading && state.error != null) {
-                    Centered {
-                        Message("Couldn't open this post", state.error.orEmpty())
-                        TextButton(onClick = { vm.refresh() }) { Text("Try again") }
-                    }
                 }
             }
         }
@@ -283,7 +278,7 @@ fun PostScreen(graph: AppGraph, postId: String, comment: String? = null) {
 }
 
 @Composable
-private fun PostHeader(post: Post, blocks: List<MdBlock>, settings: com.xblackbytesx.upslop.data.Settings, actions: PostActions, onReply: (() -> Unit)?) {
+private fun PostHeader(post: Post, blocks: List<MdBlock>, settings: Settings, actions: PostActions, onReply: (() -> Unit)?) {
     val p = Up.palette
     Column(Modifier.fillMaxWidth().background(p.card).padding(bottom = 4.dp)) {
         if (post.media !is Media.None && !(post.media is Media.Link && (post.media as Media.Link).picture == null)) {

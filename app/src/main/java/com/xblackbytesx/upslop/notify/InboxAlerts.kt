@@ -110,19 +110,17 @@ class InboxJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         val graph = applicationContext.graph
-        job = graph.scope.launch {
-            var cancelled = false
+        // The account's own scope: signing out ends its check.
+        val session = graph.session
+        job = session.scope.launch {
             try {
-                if (graph.auth.username != null && graph.settings.current.inboxAlerts) graph.inbox.check(notify = true)
+                if (graph.auth.username != null && graph.settings.current.inboxAlerts) session.inbox.check(notify = true)
             } catch (e: CancellationException) {
-                cancelled = true
                 throw e
             } catch (_: Exception) {
                 // Reddit unreachable or the limit used up: the next run tries again.
-            } finally {
-                if (!cancelled) jobFinished(params, false)
             }
-        }
+        }.also { it.invokeOnCompletion { jobFinished(params, false) } }
         return true
     }
 

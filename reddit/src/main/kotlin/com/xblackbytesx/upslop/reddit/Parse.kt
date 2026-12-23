@@ -3,6 +3,7 @@
 
 package com.xblackbytesx.upslop.reddit
 
+import java.net.URI
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -32,7 +33,7 @@ object Parse {
         val isSelf = d.bool("is_self") == true
         val own = media(d)
         val crossParent = d.arr("crosspost_parent_list")?.firstOrNull()?.obj
-        val media = if (crossParent != null && (own is Media.None || own is Media.Link && own.domain.endsWith("reddit.com"))) {
+        val media = if (crossParent != null && (own is Media.None || own is Media.Link && onHost(own.domain, "reddit.com"))) {
             media(crossParent)
         } else own
         val srDetail = d.obj("sr_detail")
@@ -84,8 +85,9 @@ object Parse {
             val src = mp4.obj("source")?.let(::imageRef)
             if (src != null) return Media.Video(VideoRef(null, null, src.url, src.width, src.height, 0, isGif = true, hasAudio = false), poster)
         }
-        if (lower.endsWith(".gifv") && hostOf(url).endsWith("imgur.com")) {
-            val mp4 = url.substringBefore('?').dropLast(5) + ".mp4"
+        if (lower.endsWith(".gifv") && onHost(hostOf(url), "imgur.com")) {
+            // Old posts link imgur over http, which the phone refuses (decision 9); it serves https just as well.
+            val mp4 = "https://" + url.substringAfter("://").substringBefore('?').dropLast(5) + ".mp4"
             return Media.Video(VideoRef(null, null, mp4, poster?.source?.width ?: 0, poster?.source?.height ?: 0, 0, true, false), poster)
         }
         if (lower.endsWith(".mp4") && url.startsWith("https://")) {
@@ -193,11 +195,15 @@ object Parse {
     }
 
     private fun icon(o: JsonObject): String? =
-        (o.str("community_icon") ?: o.str("icon_img"))?.takeIf { it.isNotBlank() }?.substringBefore('?')?.takeIf { it.startsWith("https://") }
+        // A subreddit without a new-style icon sends community_icon as "".
+        listOf("community_icon", "icon_img").firstNotNullOfOrNull { key -> o.str(key)?.substringBefore('?')?.takeIf { it.startsWith("https://") } }
 
     private val IMAGE_EXT = listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
 
-    private fun hostOf(url: String) = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("").removePrefix("www.")
+    private fun hostOf(url: String) = runCatching { URI(url).host.orEmpty() }.getOrDefault("").removePrefix("www.")
+
+    /** [host] is [site] or one of its subdomains, not merely a name that ends the same. */
+    private fun onHost(host: String, site: String) = host == site || host.endsWith(".$site")
 
     // ---- comments ----
 
@@ -248,13 +254,16 @@ object Parse {
 
     private fun more(d: JsonObject, depth: Int): CommentNode.More {
         val id = d.str("id").orEmpty()
+        val parent = d.str("parent_id").orEmpty()
+        val children = d.arr("children").orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
         return CommentNode.More(
             id = id,
-            name = d.str("name") ?: "t1_$id",
-            parentName = d.str("parent_id").orEmpty(),
+            // Reddit calls every "continue this thread" t1__, so its parent tells them apart.
+            name = if (children.isEmpty()) "more_$parent" else d.str("name") ?: "t1_$id",
+            parentName = parent,
             depth = d.int("depth") ?: depth,
             count = d.int("count") ?: 0,
-            children = d.arr("children").orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+            children = children,
         )
     }
 
@@ -397,27 +406,20 @@ object Parse {
         iconUrl = icon(d),
         over18 = d.bool("over18") == true,
         subscribers = d.long("subscribers") ?: 0,
-        type = d.str("subreddit_type").orEmpty(),
     )
 
     fun multis(root: JsonElement): List<Multireddit> = (root as? JsonArray).orEmpty().mapNotNull { e ->
         val d = e.obj?.obj("data") ?: return@mapNotNull null
         Multireddit(
-            name = d.str("name").orEmpty(),
             displayName = d.str("display_name") ?: d.str("name").orEmpty(),
             path = d.str("path")?.trimEnd('/') ?: return@mapNotNull null,
             subreddits = d.arr("subreddits").orEmpty().mapNotNull { it.obj?.str("name") },
-            iconUrl = d.str("icon_url")?.takeIf { it.startsWith("https://") },
         )
     }
 
     fun me(root: JsonElement): Me {
         val d = root.obj ?: throw RedditException(0, "Reddit sent no account.")
-        return Me(
-            name = d.str("name") ?: throw RedditException(0, "Reddit sent no user name."),
-            iconUrl = d.str("icon_img")?.substringBefore('?')?.takeIf { it.startsWith("https://") },
-            over18 = d.bool("over_18") == true,
-        )
+        return Me(d.str("name") ?: throw RedditException(0, "Reddit sent no user name."))
     }
 }
 

@@ -4,12 +4,13 @@
 package com.xblackbytesx.upslop.ui.common
 
 import java.util.Locale
+import kotlin.math.abs
 
 object Format {
     /** "0 KB", "840 KB", "4.2 MB". */
     fun bytes(n: Long): String = when {
         n < 1024 * 1024 -> "${(n + 1023) / 1024} KB"
-        else -> String.format(java.util.Locale.US, "%.1f MB", n / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.1f MB", n / (1024.0 * 1024.0))
     }
 
     /** "now", "4m", "3h", "2d", "5w", "8mo", "3y". */
@@ -28,7 +29,7 @@ object Format {
 
     /** 999, 1.2k, 12k, 1.2M. */
     fun count(n: Int): String {
-        val a = kotlin.math.abs(n)
+        val a = abs(n)
         val sign = if (n < 0) "-" else ""
         return when {
             a < 1000 -> n.toString()

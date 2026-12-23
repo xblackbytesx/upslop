@@ -40,7 +40,7 @@ sealed interface CommentRow {
     }
 
     data class More(val more: CommentNode.More, val loading: Boolean) : CommentRow {
-        override val key get() = "more-" + more.name + more.children.firstOrNull().orEmpty()
+        override val key get() = "more-" + more.name
         override val depth get() = more.depth
     }
 }
@@ -64,17 +64,22 @@ data class PostState(
  * first layout and the list never jumps while you scroll.
  */
 class PostViewModel(
-    private val graph: AppGraph,
+    graph: AppGraph,
     private val postId: String,
     /** A comment id to open the thread at, with a few of its parents (decision 33). */
     private val focus: String? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
-    private val cached: Post? = graph.posts.get("t3_$postId")
+    /** The account this thread was opened with, also for what it writes after a switch (decision 38). */
+    private val session = graph.session
+    private val cached: Post? = session.posts.get("t3_$postId")
     private val _state = MutableStateFlow(PostState(post = cached, sort = graph.settings.current.commentSort, focused = focus != null))
     val state: StateFlow<PostState> = _state.asStateFlow()
 
     private var tree: List<CommentNode> = emptyList()
+
+    /** The sort [tree] came in; the chosen one may be ahead of it, and the cache must not mix them up. */
+    private var treeSort = _state.value.sort
     private val collapsed = HashSet<String>()
     private val loadingMore = HashSet<String>()
     private val parsed = ConcurrentHashMap<String, List<MdBlock>>()
@@ -86,8 +91,8 @@ class PostViewModel(
     init {
         cached?.let { p -> viewModelScope.launch { _state.update { it.copy(postBlocks = parse(p)) } } }
         open()
-        viewModelScope.launch { graph.replies.sent.collect { onSent(it) } }
-        viewModelScope.launch { graph.replies.edits.collect { onEdited(it) } }
+        viewModelScope.launch { session.replies.sent.collect { onSent(it) } }
+        viewModelScope.launch { session.replies.edits.collect { onEdited(it) } }
     }
 
     /** Your comment, edited (decision 35): its new text in place, marked edited. */
@@ -109,7 +114,7 @@ class PostViewModel(
         viewModelScope.launch {
             try {
                 // On the app's scope: leaving the thread doesn't cut the request off.
-                graph.scope.async { graph.replies.delete(name) }.await()
+                session.scope.async { session.replies.delete(name) }.await()
                 parsed.remove(name)
                 mine.remove(name)
                 tree = remove(tree, name)
@@ -169,7 +174,7 @@ class PostViewModel(
     }
 
     private fun contains(nodes: List<CommentNode>, name: String): Boolean =
-        nodes.any { it.name == name || (it is CommentNode.Comment && contains(it.replies, name)) }
+        nodes.any { it is CommentNode.Comment && (it.name == name || contains(it.replies, name)) }
 
     /** Reddit's reads lag its writes: a fresh thread may not have your reply yet, so it is put back. */
     private fun withMine(nodes: List<CommentNode>): List<CommentNode> =
@@ -196,14 +201,16 @@ class PostViewModel(
         job?.cancel()
         job = viewModelScope.launch {
             // One branch is not the thread: never read from or written to its cached copy.
-            val disk = if (focus == null) graph.content.thread(postId, _state.value.sort) else null
+            val sort = _state.value.sort
+            val disk = if (focus == null) session.content.thread(postId, sort) else null
             if (disk == null) {
                 fetch(quiet = false)
                 return@launch
             }
-            tree = disk.comments
+            tree = withMine(disk.comments)
+            treeSort = sort
             // The feed's copy of the post is at least as new as the cached one.
-            val post = _state.value.post ?: disk.post?.also { graph.posts.put(it) }
+            val post = _state.value.post ?: disk.post?.also { session.posts.put(it) }
             val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
             val rows = flatten()
             _state.update { it.copy(post = post, postBlocks = blocks, rows = rows, loading = false, error = null) }
@@ -215,11 +222,13 @@ class PostViewModel(
     private suspend fun fetch(quiet: Boolean) {
         if (!quiet) _state.update { it.copy(loading = true, error = null) }
         try {
-            val (post, comments) = graph.api.comments(postId, _state.value.sort, focus = focus, context = focus?.let { CONTEXT })
+            val sort = _state.value.sort
+            val (post, comments) = session.api.comments(postId, sort, focus = focus, context = focus?.let { CONTEXT })
             tree = withMine(comments)
-            post?.let { graph.posts.put(it) }
+            treeSort = sort
+            post?.let { session.posts.put(it) }
             // Reddit's votes and saves, unless yours are newer than its answer (decision 30).
-            graph.interactions.reconcile(listOfNotNull(post?.let { Seen(it.name, it.vote, it.saved) }) + seen(comments))
+            session.interactions.reconcile(listOfNotNull(post?.let { Seen(it.name, it.vote, it.saved) }) + seen(comments))
             val blocks = post?.let { parse(it) } ?: _state.value.postBlocks
             val rows = flatten()
             _state.update { it.copy(post = post ?: it.post, postBlocks = blocks, rows = rows, loading = false, error = null) }
@@ -238,12 +247,12 @@ class PostViewModel(
     }
 
     private fun save() {
-        val post = _state.value.post?.let { graph.interactions.applied(listOf(it)).first() }
+        val post = _state.value.post?.let { session.interactions.applied(listOf(it)).first() }
         val tree = tree
-        val sort = _state.value.sort
+        val sort = treeSort
         if (tree.isEmpty() && post == null) return
         if (focus != null) return
-        graph.scope.launch { graph.content.putThread(postId, sort, post, tree) }
+        session.scope.launch { session.content.putThread(postId, sort, post, tree) }
     }
 
     /** Collapses or expands a comment and everything under it. */
@@ -261,11 +270,11 @@ class PostViewModel(
                 val replacement = if (more.children.isEmpty()) {
                     // "Continue this thread": the parent's subtree, fetched as its own focus.
                     val parentId = more.parentName.removePrefix("t1_")
-                    graph.api.comments(postId, _state.value.sort, focus = parentId).second
+                    session.api.comments(postId, treeSort, focus = parentId).second
                         .flatMap { (it as? CommentNode.Comment)?.replies.orEmpty() }
                         .map { shift(it, more.depth - it.depth) }
                 } else {
-                    graph.api.moreChildren(post.name, more, _state.value.sort, post.author)
+                    session.api.moreChildren(post.name, more, treeSort, post.author)
                 }
                 tree = replace(tree, more.name, replacement)
                 save()
@@ -290,15 +299,18 @@ class PostViewModel(
 
     private fun flatten(tree: List<CommentNode>, collapsed: Set<String>, loadingMore: Set<String>): List<CommentRow> {
         val out = ArrayList<CommentRow>()
+        // Loading more can bring a comment that is already there, such as the reply you just sent; two rows with one key crash the list.
+        val shown = HashSet<String>()
+        fun add(row: CommentRow) = shown.add(row.key).also { if (it) out += row }
         fun walk(nodes: List<CommentNode>) {
             for (n in nodes) when (n) {
                 is CommentNode.Comment -> {
                     val isCollapsed = n.name in collapsed
                     val blocks = parsed.getOrPut(n.name) { MarkdownParser.parse(n.body, n.media) }
-                    out += CommentRow.Item(n, blocks, isCollapsed, if (isCollapsed) count(n.replies) else 0)
-                    if (!isCollapsed) walk(n.replies)
+                    val added = add(CommentRow.Item(n, blocks, isCollapsed, if (isCollapsed) count(n.replies) else 0))
+                    if (added && !isCollapsed) walk(n.replies)
                 }
-                is CommentNode.More -> out += CommentRow.More(n, n.name in loadingMore)
+                is CommentNode.More -> add(CommentRow.More(n, n.name in loadingMore))
             }
         }
         walk(tree)
@@ -326,12 +338,16 @@ class PostViewModel(
             }
         }
 
-        /** Puts [replacement] where the node named [name] was, anywhere in the tree. */
+        /**
+         * Puts [replacement] where the "more" node named [name] was, anywhere in
+         * the tree. Reddit names it after the first comment it stands for, so
+         * that comment, once loaded, must not be taken for it.
+         */
         fun replace(nodes: List<CommentNode>, name: String, replacement: List<CommentNode>): List<CommentNode> =
             nodes.flatMap { n ->
                 when {
-                    n.name == name -> replacement
                     n is CommentNode.Comment -> listOf(n.copy(replies = replace(n.replies, name, replacement)))
+                    n.name == name -> replacement
                     else -> listOf(n)
                 }
             }

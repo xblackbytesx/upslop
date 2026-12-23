@@ -12,9 +12,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 /**
- * "Your subreddits": the posts of what you follow and nothing else
- * (decision 4). Reddit's own home listing mixes in recommendations, so
- * UpSlop builds the feed itself from your subscription list.
+ * One or more listings as a single feed, page by page. Every feed goes
+ * through here (decision 5): "Your subreddits", merged on the phone from
+ * your subscription list (decision 4), the front page with the people you
+ * follow beside it (decisions 32 and 36), a subreddit or a multireddit.
  *
  * Subreddits are joined into "/r/a+b+c" paths of at most [MAX_NAMES] names
  * and [MAX_PATH] characters. One path: Reddit orders it. Several: each is

@@ -77,16 +77,17 @@ data class Settings(
 )
 
 /** Settings in settings.json, written whole on every change (it is tiny). */
-class SettingsStore(private val dir: File) {
+class SettingsStore(dir: File) {
     private val file = File(dir, "settings.json")
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<Settings> = _settings.asStateFlow()
 
     val current: Settings get() = _settings.value
 
+    @Synchronized
     fun update(change: (Settings) -> Settings) {
         _settings.update(change)
-        write(_settings.value)
+        AtomicFile.write(file, Wire.json.encodeToString(Settings.serializer(), _settings.value))
     }
 
     fun replace(settings: Settings) = update { settings }
@@ -94,11 +95,6 @@ class SettingsStore(private val dir: File) {
     private fun read(): Settings = runCatching {
         if (file.exists()) Wire.json.decodeFromString(Settings.serializer(), file.readText()) else null
     }.getOrNull() ?: Settings()
-
-    @Synchronized
-    private fun write(s: Settings) {
-        AtomicFile.write(file, Wire.json.encodeToString(Settings.serializer(), s))
-    }
 }
 
 /** Write to a temp file in the same folder, then rename: a crash never leaves half a file. */

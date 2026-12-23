@@ -43,12 +43,6 @@ class Unavailable(dir: File, private val clock: () -> Long = System::currentTime
         AtomicFile.write(file, Wire.json.encodeToString(SkippedFile.serializer(), next))
     }
 
-    @Synchronized
-    fun clear() {
-        stored = null
-        file.delete()
-    }
-
     private fun read(): SkippedFile? = runCatching { Wire.json.decodeFromString(SkippedFile.serializer(), file.readText()) }.getOrNull()
 
     companion object {

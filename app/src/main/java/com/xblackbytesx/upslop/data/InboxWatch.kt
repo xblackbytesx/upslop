@@ -40,8 +40,8 @@ class InboxWatch(
 
     private val file = File(dir, "inbox.json")
     private val lock = Mutex()
-    private var known = read()
-    private var checkedAt = 0L
+    @Volatile private var known = read()
+    @Volatile private var checkedAt = 0L
 
     private val _unread = MutableStateFlow(0)
     val unread: StateFlow<Int> = _unread.asStateFlow()
@@ -50,8 +50,7 @@ class InboxWatch(
     val askedForPermission: Boolean get() = known.asked
 
     fun permissionAsked() {
-        known = known.copy(asked = true)
-        write()
+        change { it.copy(asked = true) }
     }
 
     /**
@@ -65,8 +64,7 @@ class InboxWatch(
         val seen = known.names.toHashSet()
         val fresh = items.filter { it.name !in seen }
         if (items.isEmpty()) notifier?.clear() else if (notify && fresh.isNotEmpty()) notifier?.show(fresh, items.size)
-        known = known.copy(names = (items.map { it.name } + known.names).distinct().take(KEEP))
-        write()
+        change { k -> k.copy(names = (items.map { it.name } + k.names).distinct().take(KEEP)) }
         items
     }
 
@@ -80,8 +78,7 @@ class InboxWatch(
     fun seen(items: List<InboxItem>) {
         val unread = items.filter { it.unread }.map { it.name }
         if (unread.isEmpty() || known.names.containsAll(unread)) return
-        known = known.copy(names = (unread + known.names).distinct().take(KEEP))
-        write()
+        change { it.copy(names = (unread + it.names).distinct().take(KEEP)) }
     }
 
     suspend fun markRead(names: List<String>) {
@@ -96,21 +93,14 @@ class InboxWatch(
         notifier?.clear()
     }
 
-    /** Signing out: nothing of the account stays. */
-    fun clear() {
-        known = Known()
-        checkedAt = 0
-        _unread.value = 0
-        notifier?.clear()
-        file.delete()
-    }
-
     private fun read(): Known = runCatching {
         if (file.exists()) Wire.json.decodeFromString(Known.serializer(), file.readText()) else null
     }.getOrNull() ?: Known()
 
+    /** The check runs in the background while the inbox page reports what it showed: one change at a time. */
     @Synchronized
-    private fun write() {
+    private fun change(f: (Known) -> Known) {
+        known = f(known)
         AtomicFile.write(file, Wire.json.encodeToString(Known.serializer(), known))
     }
 

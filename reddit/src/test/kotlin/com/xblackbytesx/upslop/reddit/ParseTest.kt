@@ -128,7 +128,22 @@ class ParseTest {
         )
         assertEquals("/user/me/m/cats", multis.single().path)
         assertEquals(listOf("cats", "kittens"), multis.single().subreddits)
-        assertNull(multis.single().iconUrl)
         assertEquals("me", Parse.me(Wire.json.parseToJsonElement("""{"name":"me","icon_img":"https://x/y.png?a=b"}""")).name)
+    }
+
+    private fun parsed(json: String) = Wire.json.parseToJsonElement(json)
+
+    @Test fun `each "continue this thread" has a name of its own`() {
+        fun more(parent: String) = """{"kind":"more","data":{"id":"_","name":"t1__","parent_id":"$parent","depth":9,"count":0,"children":[]}}"""
+        val op = Fixtures.listing(null, Fixtures.post("p1"))
+        val (_, nodes) = Parse.comments(parsed("""[$op,{"kind":"Listing","data":{"after":null,"children":[${more("t1_a")},${more("t1_b")}]}}]"""))
+        assertEquals(2, nodes.map { it.name }.toSet().size)
+    }
+
+    @Test fun `an empty community icon falls back to the old one`() {
+        val sub = Parse.subredditListing(
+            parsed("""{"data":{"after":null,"children":[{"kind":"t5","data":{"display_name":"pics","community_icon":"","icon_img":"https://b.thumbs.redditmedia.com/x.png"}}]}}"""),
+        ).items.single()
+        assertEquals("https://b.thumbs.redditmedia.com/x.png", sub.iconUrl)
     }
 }

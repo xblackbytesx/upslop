@@ -39,10 +39,22 @@ class Following(
     private val _snapshot = MutableStateFlow(read())
     val snapshot: StateFlow<FollowingSnapshot> = _snapshot.asStateFlow()
 
-    val isStale: Boolean get() = clock() - _snapshot.value.fetchedAt > STALE_MS
+    private val isStale: Boolean get() = clock() - _snapshot.value.fetchedAt > STALE_MS
 
     /** Fetches both lists; throws on failure and keeps what it had. */
-    suspend fun refresh(): FollowingSnapshot = lock.withLock {
+    suspend fun refresh(): FollowingSnapshot = lock.withLock { fetch() }
+
+    /** The list, fetched first if it never was; callers at the same moment share one fetch. */
+    suspend fun ensure(): FollowingSnapshot = lock.withLock {
+        _snapshot.value.takeIf { it.fetchedAt != 0L } ?: fetch()
+    }
+
+    /** [refresh] when the list is old, or was never fetched; callers at the same moment share one fetch. */
+    suspend fun refreshIfStale() {
+        if (isStale) lock.withLock { if (isStale) fetch() }
+    }
+
+    private suspend fun fetch(): FollowingSnapshot {
         val fresh = coroutineScope {
             val subs = async { api.subscriptions() }
             val multis = async { api.multis() }
@@ -50,7 +62,7 @@ class Following(
         }
         _snapshot.value = fresh
         AtomicFile.write(file, Wire.json.encodeToString(FollowingSnapshot.serializer(), fresh))
-        fresh
+        return fresh
     }
 
     /** Whether you follow [name] (a subreddit, or "u_<user>" for a person), as far as the list knows. */
@@ -70,14 +82,6 @@ class Following(
             _snapshot.value = next
             AtomicFile.write(file, Wire.json.encodeToString(FollowingSnapshot.serializer(), next))
         }
-    }
-
-    /** The list, fetched first if it was never fetched. */
-    suspend fun ensure(): FollowingSnapshot = if (_snapshot.value.fetchedAt == 0L) refresh() else _snapshot.value
-
-    fun clear() {
-        file.delete()
-        _snapshot.value = FollowingSnapshot()
     }
 
     private fun read(): FollowingSnapshot = runCatching {

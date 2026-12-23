@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -65,6 +67,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -88,6 +91,7 @@ import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.Media
 import com.xblackbytesx.upslop.reddit.Post
 import com.xblackbytesx.upslop.reddit.Sort
+import com.xblackbytesx.upslop.reddit.TimeRange
 import com.xblackbytesx.upslop.ui.InboxKey
 import com.xblackbytesx.upslop.ui.LocalNav
 import com.xblackbytesx.upslop.ui.SettingsKey
@@ -100,6 +104,7 @@ import com.xblackbytesx.upslop.ui.post.videoKey
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
 import com.xblackbytesx.upslop.ui.theme.rememberHaptics
+import kotlin.math.abs
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -133,7 +138,7 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
         LaunchedEffect(notice) {
             val n = notice ?: return@LaunchedEffect
             graph.signIn.noticeShown()
-            snackbar.showSnackbar(n, withDismissAction = true, duration = androidx.compose.material3.SnackbarDuration.Long)
+            snackbar.showSnackbar(n, withDismissAction = true, duration = SnackbarDuration.Long)
         }
     }
 
@@ -180,13 +185,7 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
     }
 
     // Load the next page while five cards are still left.
-    LaunchedEffect(list) {
-        snapshotFlow {
-            val info = list.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount > 0 && last >= info.totalItemsCount - 6
-        }.distinctUntilChanged().collect { near -> if (near) vm.loadMore() }
-    }
+    LoadMoreEffect(list, enabled = !state.loading && !state.refreshing && state.error == null, vm::loadMore)
 
     AutoplayEffect(graph, list, state.posts, owner = "feed-$shown", autoplay = settings.autoplay, startMuted = settings.startMuted) { veiled(it, settings) }
 
@@ -321,6 +320,25 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
 }
 
 /**
+ * Asks for the next page while the last few rows are in view. The row count
+ * is part of what is watched: a short page can leave the list still near
+ * its end, and that must ask again. Not [enabled] while the list is being
+ * replaced, or after an error, when the footer offers to try again.
+ */
+@Composable
+internal fun LoadMoreEffect(list: LazyListState, enabled: Boolean, onMore: () -> Unit) {
+    val more by rememberUpdatedState(onMore)
+    LaunchedEffect(list, enabled) {
+        if (!enabled) return@LaunchedEffect
+        snapshotFlow {
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount.takeIf { it > 0 && last >= it - 6 }
+        }.distinctUntilChanged().collect { near -> if (near != null) more() }
+    }
+}
+
+/**
  * Plays the video card that is most in view (decision 14): at least 60%
  * visible, nearest the middle wins. Respects the autoplay setting and,
  * for "Wi-Fi only", whether the network is metered. Leaving the screen
@@ -329,7 +347,7 @@ fun FeedScreen(graph: AppGraph, feed: Feed?) {
 @Composable
 private fun AutoplayEffect(
     graph: AppGraph,
-    list: androidx.compose.foundation.lazy.LazyListState,
+    list: LazyListState,
     posts: List<Post>,
     owner: String,
     autoplay: Autoplay,
@@ -347,7 +365,8 @@ private fun AutoplayEffect(
             playback.stop(owner)
             return@LaunchedEffect
         }
-        snapshotFlow { pickVideo(list.layoutInfo, posts, isVeiled) }
+        val byName = posts.associateBy { it.name }
+        snapshotFlow { pickVideo(list.layoutInfo, byName, isVeiled) }
             .distinctUntilChanged()
             .collect { post ->
                 val media = post?.media as? Media.Video
@@ -361,17 +380,18 @@ private fun AutoplayEffect(
     DisposableEffect(owner) { onDispose { playback.release(owner) } }
 }
 
-private fun pickVideo(info: LazyListLayoutInfo, posts: List<Post>, isVeiled: (Post) -> Boolean): Post? {
+private fun pickVideo(info: LazyListLayoutInfo, posts: Map<String, Post>, isVeiled: (Post) -> Boolean): Post? {
     val top = info.viewportStartOffset
     val bottom = info.viewportEndOffset
     val middle = (top + bottom) / 2
     return info.visibleItemsInfo.mapNotNull { item ->
-        val post = posts.getOrNull(item.index) ?: return@mapNotNull null
+        // By key, not by index: the "skipped" notice may be the first row.
+        val post = posts[item.key] ?: return@mapNotNull null
         if (post.media !is Media.Video || isVeiled(post)) return@mapNotNull null
         val start = item.offset
         val end = item.offset + item.size
         val visible = (minOf(end, bottom) - maxOf(start, top)).toFloat() / item.size.coerceAtLeast(1)
-        if (visible < 0.6f) null else Triple(post, visible, kotlin.math.abs((start + end) / 2 - middle))
+        if (visible < 0.6f) null else Triple(post, visible, abs((start + end) / 2 - middle))
     }.sortedWith(compareByDescending<Triple<Post, Float, Int>> { it.second }.thenBy { it.third }).firstOrNull()?.first
 }
 
@@ -437,23 +457,24 @@ fun Message(title: String, body: String) {
     Text(body, style = MaterialTheme.typography.bodyMedium, color = Up.palette.inkMuted, textAlign = TextAlign.Center)
 }
 
-fun sortLabel(sort: Sort, time: com.xblackbytesx.upslop.reddit.TimeRange): String {
+fun sortLabel(sort: Sort, time: TimeRange): String {
     val name = sort.name.lowercase().replaceFirstChar { it.uppercase() }
     return if (sort.timed) "$name · ${timeLabel(time)}" else name
 }
 
-fun timeLabel(t: com.xblackbytesx.upslop.reddit.TimeRange) = when (t) {
-    com.xblackbytesx.upslop.reddit.TimeRange.HOUR -> "Past hour"
-    com.xblackbytesx.upslop.reddit.TimeRange.DAY -> "Today"
-    com.xblackbytesx.upslop.reddit.TimeRange.WEEK -> "This week"
-    com.xblackbytesx.upslop.reddit.TimeRange.MONTH -> "This month"
-    com.xblackbytesx.upslop.reddit.TimeRange.YEAR -> "This year"
-    com.xblackbytesx.upslop.reddit.TimeRange.ALL -> "All time"
+fun timeLabel(t: TimeRange) = when (t) {
+    TimeRange.HOUR -> "Past hour"
+    TimeRange.DAY -> "Today"
+    TimeRange.WEEK -> "This week"
+    TimeRange.MONTH -> "This month"
+    TimeRange.YEAR -> "This year"
+    TimeRange.ALL -> "All time"
 }
 
 /**
  * Subscriptions Reddit couldn't load, left out of home (decision 4). Shown
- * until dismissed; they stay out until the app restarts.
+ * until dismissed; they are tried again after a day, or when your
+ * subscription list changes.
  */
 @Composable
 private fun SkippedNotice(names: List<String>, modifier: Modifier = Modifier) {

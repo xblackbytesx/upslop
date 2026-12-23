@@ -148,6 +148,9 @@ subscriptions, no tracking, no algorithmic feed.
      check; the app works fully without the first.
    - `allowBackup=false` and the extraction rules exclude everything.
    - No WebView anywhere. Markdown is never rendered as HTML (19).
+   - Links leave the app only as http, https or mailto (`webUrl`, added
+     2026-12-23): they come from strangers, and any other scheme could
+     reach into another app.
    - Signing out revokes the refresh token at Reddit, best effort.
 
 10. **Rate limits (2026-12-13).** `RedditClient` reads
@@ -247,7 +250,8 @@ subscriptions, no tracking, no algorithmic feed.
     commonmark (GFM tables, strikethrough) plus Reddit spoilers (`>!x!<`,
     tap to reveal) and superscript, in the ViewModel, off the main
     thread, once per comment, so rows have their final height on first
-    layout. Drawn with our own composables, never HTML; pictures Reddit
+    layout. Nesting stops at 30 levels (2026-12-23): a line of a thousand
+    ">" would otherwise overflow the stack. Drawn with our own composables, never HTML; pictures Reddit
     hosts for the text are drawn (22), other inline images become links. Reddit links (subreddits, posts, multireddits, redd.it)
     open inside UpSlop; others in your browser. Comments are a flattened
     tree with colored rails per depth; tapping a comment folds its
@@ -413,12 +417,13 @@ subscriptions, no tracking, no algorithmic feed.
       Reddit's answer wins (you may have changed it elsewhere).
     - Retries: `RedditClient` tries a call up to four times (pauses 1, 3
       and 7 seconds) when there's no connection, it times out, or Reddit
-      answers 500, 502, 503 or 504. Every call UpSlop makes is safe to
-      repeat: reads, and votes and saves, which set a state. 404, 403,
+      answers 500, 502, 503 or 504. Safe to repeat are reads, and votes,
+      saves and edits, which set a state. 404, 403,
       401 and 429 are never retried. A vote that still fails is put back
       with a message, as before. Amended 2026-12-15 (decision 34): a new
       comment or message is not safe to repeat, so it is sent once
-      (`post(retry = false)`).
+      (`post(retry = false)`). Amended 2026-12-23: a token refresh that
+      fails for a passing reason is retried like any call.
     - Timeouts are per attempt: connect 10 s, read 15 s, whole call 25 s.
     - Rate limit: see 10. The old rule waited out any reset, up to ten
       minutes, behind a silent spinner; the likely cause of "spins, then
@@ -536,8 +541,12 @@ subscriptions, no tracking, no algorithmic feed.
       retried (amends 30). Without a connection the error says nothing
       was sent; after a timeout or a 5xx it says the reply may have gone
       through and to check before sending again. Reddit's own refusal
-      (rate limit, locked, deleted) is shown in its words. The send runs
-      on the app scope, so leaving mid-send never cuts a request Reddit
+      (rate limit, locked, deleted) is shown in its words. Amended
+      2026-12-23: OkHttp resends a request itself when a reused
+      connection breaks, so the comment is a one-shot body, which forbids
+      that. "May have gone through" is said only once the request itself
+      was on its way, not when the token could not be had. The send runs
+      on the account's scope (38), so leaving mid-send never cuts a request Reddit
       may already have.
     - After sending: in a thread, your comment appears at once under its
       parent (on top for the post), the list scrolls to it, and it stays
@@ -667,6 +676,14 @@ subscriptions, no tracking, no algorithmic feed.
       and deletes its folders; another signed-in account is shown next.
       An account whose sign-in Reddit ended stays listed, to sign in
       again; the Connect screen offers the other accounts meanwhile.
+    - Amended 2026-12-23: a screen or job that outlives a suspension keeps
+      the `Session` it started with (`val session = graph.session`) and
+      never asks `AppGraph` again; a feed left by a switch used to save
+      its posts in the other account's cache. Work that outlives a screen
+      runs in `Session.scope`: a switch lets it finish, signing out ends
+      it (`Session.end`) before the folders go, so nothing is written
+      back. The data goes before Reddit is told, which may take a while.
+      A check of an account no longer in use notifies nothing.
 
 ## Milestones
 
@@ -699,6 +716,12 @@ subscriptions, no tracking, no algorithmic feed.
   of sight; events without a centroid are now skipped and `snap` refuses
   non-finite values. Checked against the Compose 1.13 bytecode, not yet
   on the phone.
+
+- 2026-12-23: full review (0.6.1). Each fix that a JVM test can reach has
+  one that fails on 0.6.0. By reading only, not yet seen on a phone: the
+  player touched from a background thread (data saver, account switch),
+  viewer videos playing on after a swipe to a picture, feed autoplay with
+  the "skipped" notice showing.
 
 - `:reddit` tests (OAuth, tokens, client, parsing, merged feed) and app
   tests (startup and manifest, auth, config backup, links, and an

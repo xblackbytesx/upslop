@@ -9,10 +9,9 @@ import com.xblackbytesx.upslop.AppGraph
 /**
  * Signs in a further account beside the one shown (decision 38), in a
  * browser tab without the browser's Reddit cookies where the browser
- * allows it. False when there is no app to sign in with.
+ * allows it.
  */
-fun addAccount(context: Context, graph: AppGraph): Boolean {
-    val config = graph.auth.app ?: return false
+fun addAccount(context: Context, graph: AppGraph) {
+    val config = graph.auth.app ?: return
     openInBrowser(context, graph.signIn.start(config, adding = true), ephemeral = true)
-    return true
 }

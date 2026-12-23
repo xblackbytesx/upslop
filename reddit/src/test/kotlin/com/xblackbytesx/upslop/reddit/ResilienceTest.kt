@@ -4,9 +4,16 @@
 package com.xblackbytesx.upslop.reddit
 
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -126,6 +133,54 @@ class ResilienceTest {
         } catch (_: RateLimited) {
         }
         assertEquals(1, server.requestCount)
+    }
+
+    @Test fun `a token endpoint in trouble is tried again, and never says a comment may have been sent`() = runTest {
+        var failures = 2
+        fun client() = RedditClient(
+            Wire.baseClient(), { if (failures-- > 0) throw RedditException(503, "down") else "T" }, { "ua" },
+            base = server.url("/").toString(), clock = { now }, retryDelays = listOf(1, 1, 1),
+        )
+        server.enqueue(ok())
+        client().get("/api/v1/me")
+        assertEquals(1, server.requestCount)
+        failures = 1
+        try {
+            client().post("/api/comment", mapOf("text" to "hi"), retry = false)
+            fail()
+        } catch (e: RedditException) {
+            assertEquals("Reddit is having trouble (HTTP 503).", e.message)
+        }
+        assertEquals("nothing left the phone", 1, server.requestCount)
+    }
+
+    @Test fun `a new comment is not sent again when the connection breaks`() = runTest {
+        // The first call leaves an open connection; OkHttp resends by itself when a reused one turns out broken.
+        server.enqueue(ok())
+        server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build())
+        server.enqueue(ok())
+        val c = client()
+        c.get("/api/v1/me")
+        try {
+            c.post("/api/comment", mapOf("text" to "hi"), retry = false)
+            fail()
+        } catch (_: RedditException) {
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun `a call that succeeds or is left leaves the message of the others alone`() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                if (request.url.encodedPath == "/fine") ok() else MockResponse.Builder().code(503).build()
+        }
+        val c = RedditClient(Wire.baseClient(), { "T" }, { "ua" }, base = server.url("/").toString(), clock = { now }, retryDelays = listOf(1_000_000))
+        val stuck = launch { c.get("/down") }
+        c.waiting.first { it != null }
+        c.get("/fine")
+        assertTrue(c.waiting.value is Waiting.Retrying)
+        stuck.cancelAndJoin()
+        assertNull(c.waiting.value)
     }
 
     private fun post(name: String, sub: String, created: Long) =

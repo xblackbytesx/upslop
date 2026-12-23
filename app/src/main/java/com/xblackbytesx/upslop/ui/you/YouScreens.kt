@@ -64,7 +64,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +76,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.upslop.AppGraph
 import com.xblackbytesx.upslop.data.Seen
+import com.xblackbytesx.upslop.data.Session
 import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.reddit.InboxItem
 import com.xblackbytesx.upslop.reddit.InboxKind
@@ -100,11 +100,13 @@ import com.xblackbytesx.upslop.ui.common.WaitingNote
 import com.xblackbytesx.upslop.ui.feed.Centered
 import com.xblackbytesx.upslop.ui.feed.Footer
 import com.xblackbytesx.upslop.ui.feed.JoinButton
+import com.xblackbytesx.upslop.ui.feed.LoadMoreEffect
 import com.xblackbytesx.upslop.ui.feed.Message
 import com.xblackbytesx.upslop.ui.markdown.LinkHandler
 import com.xblackbytesx.upslop.ui.markdown.LocalLinkHandler
 import com.xblackbytesx.upslop.ui.markdown.Markdown
 import com.xblackbytesx.upslop.ui.markdown.MarkdownParser
+import com.xblackbytesx.upslop.ui.markdown.MdBlock
 import com.xblackbytesx.upslop.ui.post.ActionIcon
 import com.xblackbytesx.upslop.ui.post.ConfirmDelete
 import com.xblackbytesx.upslop.ui.post.OwnComment
@@ -117,15 +119,18 @@ import com.xblackbytesx.upslop.ui.post.isUser
 import com.xblackbytesx.upslop.ui.post.rememberPostActions
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.Up
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Saved, History and Inbox (decision 33): lists Reddit keeps for your
 // account, paged like a feed, never cached on the phone.
@@ -161,7 +166,7 @@ class PagedViewModel<T : Any>(
 
     private fun first() {
         job?.cancel()
-        _state.update { it.copy(refreshing = it.items.isNotEmpty(), loading = it.items.isEmpty(), error = null) }
+        _state.update { it.copy(refreshing = it.items.isNotEmpty(), loading = it.items.isEmpty(), loadingMore = false, error = null) }
         job = viewModelScope.launch {
             try {
                 val page = load(null)
@@ -209,15 +214,27 @@ class PagedViewModel<T : Any>(
     }
 }
 
+/** A post or comment in a list, its text parsed before it is drawn (decision 19). */
+data class UserRow(val item: UserItem, val blocks: List<MdBlock> = emptyList()) {
+    val name: String get() = item.name
+}
+
+private suspend fun Page<UserItem>.parsed(): Page<UserRow> = withContext(Dispatchers.Default) {
+    Page(items.map { UserRow(it, if (it is UserItem.CommentItem) MarkdownParser.parse(it.comment.body, it.comment.media) else emptyList()) }, after)
+}
+
+// The lists hold on to the values they were opened with (the account, tab and
+// sort): they outlive the composition that made them, and its state with it.
+
 /** Reddit's votes and saves for what a page brought, unless yours are newer (decision 30). */
-private fun AppGraph.learn(posts: List<Post>, comments: List<UserComment> = emptyList()) {
-    posts.forEach { this.posts.put(it) }
+private fun Session.learn(posts: List<Post>, comments: List<UserComment> = emptyList()) {
+    this.posts.put(posts)
     interactions.reconcile(posts.map { Seen(it.name, it.vote, it.saved) } + comments.map { Seen(it.name, it.vote, it.saved) })
 }
 
-private fun AppGraph.learnItems(items: List<UserItem>) = learn(
-    items.filterIsInstance<UserItem.PostItem>().map { it.post },
-    items.filterIsInstance<UserItem.CommentItem>().map { it.comment },
+private fun Session.learnRows(rows: List<UserRow>) = learn(
+    rows.mapNotNull { (it.item as? UserItem.PostItem)?.post },
+    rows.mapNotNull { (it.item as? UserItem.CommentItem)?.comment },
 )
 
 private enum class SavedTab(val label: String, val type: String?) { ALL("All", null), POSTS("Posts", "links"), COMMENTS("Comments", "comments") }
@@ -227,8 +244,10 @@ private enum class SavedTab(val label: String, val type: String?) { ALL("All", n
 fun SavedScreen(graph: AppGraph) {
     var tab by rememberSaveable { mutableStateOf(SavedTab.ALL) }
     val user = graph.auth.username.orEmpty()
-    val vm: PagedViewModel<UserItem> = viewModel(key = "saved-$tab") {
-        PagedViewModel({ graph.api.saved(user, it, tab.type) }, { it.name }) { graph.learnItems(it) }
+    val type = tab.type
+    val vm: PagedViewModel<UserRow> = viewModel(key = "saved-$tab") {
+        val session = graph.session
+        PagedViewModel({ session.api.saved(user, it, type).parsed() }, { it.name }) { session.learnRows(it) }
     }
     val state by vm.state.collectAsStateWithLifecycle()
     ListPage(
@@ -245,8 +264,10 @@ private enum class HistoryTab(val label: String, val up: Boolean) { UP("Upvoted"
 fun HistoryScreen(graph: AppGraph) {
     var tab by rememberSaveable { mutableStateOf(HistoryTab.UP) }
     val user = graph.auth.username.orEmpty()
+    val up = tab.up
     val vm: PagedViewModel<Post> = viewModel(key = "history-$tab") {
-        PagedViewModel({ graph.api.voted(user, tab.up, it) }, { it.name }) { graph.learn(it) }
+        val session = graph.session
+        PagedViewModel({ session.api.voted(user, up, it) }, { it.name }) { session.learn(it) }
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
@@ -275,27 +296,33 @@ fun InboxScreen(graph: AppGraph) {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val session = remember { graph.session }
     val inbox: PagedViewModel<InboxItem> = viewModel(key = "inbox") {
-        PagedViewModel({ graph.api.inbox(it) }, { it.name }) { graph.inbox.seen(it) }
+        PagedViewModel({ session.api.inbox(it) }, { it.name }) { session.inbox.seen(it) }
     }
-    val scores: PagedViewModel<UserItem> = viewModel(key = "scores") {
-        PagedViewModel({ graph.api.overview(user, it) }, { it.name }) { graph.learnItems(it) }
+    // Asked for once you open its tab, not before: requests are counted (decision 10).
+    val scores: PagedViewModel<UserRow>? = if (tab == InboxTab.INBOX) null else viewModel(key = "scores") {
+        PagedViewModel({ session.api.overview(user, it).parsed() }, { it.name }) { session.learnRows(it) }
     }
     val inboxState by inbox.state.collectAsStateWithLifecycle()
-    val scoresState by scores.state.collectAsStateWithLifecycle()
-    val own = rememberOwnComments(graph, scores, snackbar)
-    val state = if (tab == InboxTab.INBOX) inboxState else scoresState
+    val scoresState = scores?.state?.collectAsStateWithLifecycle()?.value
+    val own = scores?.let { rememberOwnComments(graph, it, snackbar) }
+    val state = scoresState ?: inboxState
+    // On the account's scope: opening an entry leaves this page, which must not cut the request off.
+    fun markRead(name: String) {
+        session.scope.launch { runCatching { session.inbox.markRead(listOf(name)) } }
+    }
     fun read(names: List<String>) = inbox.change { list -> list.map { if (it.name in names) it.copy(unread = false) else it } }
     // A reply sent from here (decision 34): say so, and the entry you answered is read. This page
     // isn't composed while the reply screen is on top, so it reads the last reply when it comes back.
     LaunchedEffect(Unit) {
-        graph.replies.last.collect { sent ->
+        session.replies.last.collect { sent ->
             if (sent == null) return@collect
             val item = inbox.state.value.items.firstOrNull { it.name == sent.parent } ?: return@collect
-            graph.replies.handled(sent)
+            session.replies.handled(sent)
             if (item.unread) {
                 read(listOf(item.name))
-                launch { runCatching { graph.inbox.markRead(listOf(item.name)) } }
+                markRead(item.name)
             }
             snackbar.showSnackbar("Reply sent")
         }
@@ -303,8 +330,8 @@ fun InboxScreen(graph: AppGraph) {
 
     ListPage(
         graph, "Inbox", state, listKey = tab, snackbar = snackbar,
-        onRefresh = { if (tab == InboxTab.INBOX) inbox.refresh() else scores.refresh() },
-        onMore = { if (tab == InboxTab.INBOX) inbox.loadMore() else scores.loadMore() },
+        onRefresh = { scores?.refresh() ?: inbox.refresh() },
+        onMore = { scores?.loadMore() ?: inbox.loadMore() },
         empty = if (tab == InboxTab.INBOX) {
             "Nothing here yet" to "Replies to your posts and comments, mentions and messages show up here."
         } else {
@@ -315,7 +342,7 @@ fun InboxScreen(graph: AppGraph) {
             if (tab == InboxTab.INBOX && inboxState.items.any { it.unread }) {
                 IconButton(onClick = {
                     scope.launch {
-                        runCatching { graph.inbox.markAllRead() }
+                        runCatching { session.inbox.markAllRead() }
                             .onSuccess { read(inboxState.items.map { it.name }) }
                             .onFailure { snackbar.showSnackbar("Couldn't mark everything read.") }
                     }
@@ -323,7 +350,7 @@ fun InboxScreen(graph: AppGraph) {
             }
         },
     ) { actions ->
-        if (tab == InboxTab.INBOX) {
+        if (scoresState == null) {
             items(inboxState.items, key = { it.name }, contentType = { "inbox" }) { item ->
                 val onReply = item.author?.let { author ->
                     { nav.go(ReplyKey(item.name, "u/$author", Format.preview(item.body, 400))) }
@@ -331,27 +358,27 @@ fun InboxScreen(graph: AppGraph) {
                 InboxRow(item, Modifier.animateItem(), onReply) {
                     if (item.unread) {
                         read(listOf(item.name))
-                        scope.launch { runCatching { graph.inbox.markRead(listOf(item.name)) } }
+                        markRead(item.name)
                     }
                     if (item.postId != null) nav.go(PostKey(item.postId!!, item.commentId))
                 }
             }
         } else {
-            userItems(scoresState.items, graph, actions, own)
+            userItems(scoresState.items, graph, actions, own ?: { null })
         }
     }
 }
 
 private fun LazyListScope.userItems(
-    list: List<UserItem>,
+    list: List<UserRow>,
     graph: AppGraph,
     actions: PostActions,
     own: (UserComment) -> OwnComment? = { null },
 ) {
-    items(list, key = { it.name }, contentType = { if (it is UserItem.PostItem) "post" else "comment" }) { item ->
-        when (item) {
+    items(list, key = { it.name }, contentType = { if (it.item is UserItem.PostItem) "post" else "comment" }) { row ->
+        when (val item = row.item) {
             is UserItem.PostItem -> PostCard(item.post, graph.settings.current, actions, showSub = true, modifier = Modifier.animateItem())
-            is UserItem.CommentItem -> UserCommentCard(item.comment, actions, Modifier.animateItem(), own(item.comment))
+            is UserItem.CommentItem -> UserCommentCard(item.comment, row.blocks, actions, Modifier.animateItem(), own(item.comment))
         }
     }
 }
@@ -362,17 +389,22 @@ private fun LazyListScope.userItems(
  * (this page isn't composed while it's open, so it reads the last edit).
  */
 @Composable
-private fun rememberOwnComments(graph: AppGraph, vm: PagedViewModel<UserItem>, snackbar: SnackbarHostState): (UserComment) -> OwnComment? {
+private fun rememberOwnComments(graph: AppGraph, vm: PagedViewModel<UserRow>, snackbar: SnackbarHostState): (UserComment) -> OwnComment? {
     val nav = LocalNav.current
     val scope = rememberCoroutineScope()
+    val session = remember { graph.session }
     val me = graph.auth.username
     var deleting by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        graph.replies.lastEdit.collect { c ->
+        session.replies.lastEdit.collect { c ->
             if (c == null || vm.state.value.items.none { it.name == c.name }) return@collect
-            graph.replies.editHandled(c)
+            session.replies.editHandled(c)
+            val blocks = withContext(Dispatchers.Default) { MarkdownParser.parse(c.body, c.media) }
             vm.change { list ->
-                list.map { if (it is UserItem.CommentItem && it.name == c.name) UserItem.CommentItem(it.comment.copy(body = c.body, media = c.media)) else it }
+                list.map { row ->
+                    val old = row.item
+                    if (old is UserItem.CommentItem && old.name == c.name) UserRow(UserItem.CommentItem(old.comment.copy(body = c.body, media = c.media)), blocks) else row
+                }
             }
         }
     }
@@ -381,7 +413,7 @@ private fun rememberOwnComments(graph: AppGraph, vm: PagedViewModel<UserItem>, s
             deleting = null
             scope.launch {
                 try {
-                    graph.scope.async { graph.replies.delete(name) }.await()
+                    session.scope.async { session.replies.delete(name) }.await()
                     vm.change { list -> list.filterNot { it.name == name } }
                 } catch (e: CancellationException) {
                     throw e
@@ -418,25 +450,29 @@ fun UserScreen(graph: AppGraph, name: String) {
     var sortOpen by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
+    val order = sort
     val posts: PagedViewModel<Post> = viewModel(key = "user-$name-posts-$sort") {
-        PagedViewModel({ graph.api.userPosts(name, sort, TimeRange.ALL, it) }, { it.name }) { graph.learn(it) }
+        val session = graph.session
+        PagedViewModel({ session.api.userPosts(name, order, TimeRange.ALL, it) }, { it.name }) { session.learn(it) }
     }
-    val comments: PagedViewModel<UserItem> = viewModel(key = "user-$name-comments") {
-        PagedViewModel({ graph.api.userComments(name, it) }, { it.name }) { graph.learnItems(it) }
+    // Asked for once you open its tab, not before: requests are counted (decision 10).
+    val comments: PagedViewModel<UserRow>? = if (tab == UserTab.POSTS) null else viewModel(key = "user-$name-comments") {
+        val session = graph.session
+        PagedViewModel({ session.api.userComments(name, it).parsed() }, { it.name }) { session.learnRows(it) }
     }
     val postsState by posts.state.collectAsStateWithLifecycle()
-    val commentsState by comments.state.collectAsStateWithLifecycle()
+    val commentsState = comments?.state?.collectAsStateWithLifecycle()?.value
     // Karma and age: nice to have, so a failure only leaves the line out.
     val profile by produceState<UserProfile?>(null, name) { value = runCatching { graph.api.profile(name) }.getOrNull() }
-    val own = rememberOwnComments(graph, comments, snackbar)
+    val own = comments?.let { rememberOwnComments(graph, it, snackbar) }
     val onPosts = tab == UserTab.POSTS
     val scope = rememberCoroutineScope()
     val me = graph.auth.username
 
     ListPage(
-        graph, "u/$name", if (onPosts) postsState else commentsState, listKey = "$tab-$sort", snackbar = snackbar,
-        onRefresh = { if (onPosts) posts.refresh() else comments.refresh() },
-        onMore = { if (onPosts) posts.loadMore() else comments.loadMore() },
+        graph, "u/$name", commentsState ?: postsState, listKey = "$tab-$sort", snackbar = snackbar,
+        onRefresh = { comments?.refresh() ?: posts.refresh() },
+        onMore = { comments?.loadMore() ?: posts.loadMore() },
         empty = if (onPosts) "No posts" to "Nothing posted by u/$name that Reddit shows." else "No comments" to "No comments by u/$name that Reddit shows.",
         tabs = {
             Column {
@@ -450,7 +486,7 @@ fun UserScreen(graph: AppGraph, name: String) {
                 JoinButton(
                     graph,
                     "u_$name",
-                    about = { Subreddit("u_$name", "", profile?.iconUrl, over18 = false, subscribers = 0, type = "user") },
+                    about = { Subreddit("u_$name", "", profile?.iconUrl, over18 = false, subscribers = 0) },
                     onError = { m -> scope.launch { snackbar.showSnackbar(m) } },
                 )
             }
@@ -472,12 +508,12 @@ fun UserScreen(graph: AppGraph, name: String) {
             }
         },
     ) { actions ->
-        if (onPosts) {
+        if (commentsState == null) {
             items(postsState.items, key = { it.name }, contentType = { "post" }) { post ->
                 PostCard(post, settings, actions, showSub = true, modifier = Modifier.animateItem())
             }
         } else {
-            userItems(commentsState.items, graph, actions, own)
+            userItems(commentsState.items, graph, actions, own ?: { null })
         }
     }
 }
@@ -485,7 +521,7 @@ fun UserScreen(graph: AppGraph, name: String) {
 @Composable
 private fun ProfileLine(profile: UserProfile) {
     val since = if (profile.created > 0) {
-        " · on Reddit since " + java.time.Instant.ofEpochSecond(profile.created).atZone(java.time.ZoneId.systemDefault()).year
+        " · on Reddit since " + Instant.ofEpochSecond(profile.created).atZone(ZoneId.systemDefault()).year
     } else {
         ""
     }
@@ -548,13 +584,7 @@ private fun ListPage(
                         when (what) {
                             "list" -> key(listKey) {
                                 val list = rememberLazyListState()
-                                LaunchedEffect(list) {
-                                    snapshotFlow {
-                                        val info = list.layoutInfo
-                                        val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-                                        info.totalItemsCount > 0 && last >= info.totalItemsCount - 6
-                                    }.distinctUntilChanged().collect { near -> if (near) onMore() }
-                                }
+                                LoadMoreEffect(list, enabled = !state.loading && !state.refreshing && state.error == null, onMore)
                                 LazyColumn(
                                     state = list,
                                     modifier = Modifier.fillMaxSize(),
@@ -585,10 +615,9 @@ private fun ListPage(
 
 /** A comment outside its thread: the post it belongs to on top; tap to open the thread at it. */
 @Composable
-fun UserCommentCard(c: UserComment, actions: PostActions, modifier: Modifier = Modifier, own: OwnComment? = null) {
+private fun UserCommentCard(c: UserComment, blocks: List<MdBlock>, actions: PostActions, modifier: Modifier = Modifier, own: OwnComment? = null) {
     val p = Up.palette
     val nav = LocalNav.current
-    val blocks = remember(c.body) { MarkdownParser.parse(c.body, c.media) }
     Column(
         modifier
             .fillMaxWidth()

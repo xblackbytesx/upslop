@@ -52,9 +52,7 @@ fun JoinButton(
     val snapshot by graph.following.snapshot.collectAsStateWithLifecycle()
     var busy by remember { mutableStateOf(false) }
     // With the front page as home the list may never have been fetched: the button needs it to know.
-    LaunchedEffect(Unit) {
-        if (snapshot.fetchedAt == 0L) runCatching { graph.following.refresh() }
-    }
+    LaunchedEffect(Unit) { runCatching { graph.following.ensure() } }
     val known = snapshot.subreddits.firstOrNull { it.name.equals(name, ignoreCase = true) }
     val joined = known != null
     val person = name.startsWith("u_")
@@ -74,12 +72,13 @@ fun JoinButton(
         if (!busy) {
             haptics.tick()
             busy = true
+            val session = graph.session
             scope.launch {
                 try {
-                    // On the app's scope: leaving the screen doesn't cut the request off.
-                    graph.scope.async {
-                        val sub = known ?: about?.invoke() ?: graph.api.subreddit(name)
-                        graph.following.subscribe(sub, !joined)
+                    // On the account's scope: leaving the screen doesn't cut the request off.
+                    session.scope.async {
+                        val sub = known ?: about?.invoke() ?: session.api.subreddit(name)
+                        session.following.subscribe(sub, !joined)
                     }.await()
                     haptics.confirm()
                 } catch (e: CancellationException) {

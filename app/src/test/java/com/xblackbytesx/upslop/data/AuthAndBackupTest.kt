@@ -5,18 +5,29 @@ package com.xblackbytesx.upslop.data
 
 import com.xblackbytesx.upslop.FakeCodec
 import com.xblackbytesx.upslop.reddit.ClientConfig
+import com.xblackbytesx.upslop.reddit.Feed
 import com.xblackbytesx.upslop.reddit.OAuth
 import com.xblackbytesx.upslop.reddit.SignInRequired
 import com.xblackbytesx.upslop.reddit.TokenApi
 import com.xblackbytesx.upslop.reddit.Wire
 import com.xblackbytesx.upslop.ui.common.Format
 import com.xblackbytesx.upslop.ui.common.RedditLink
-import com.xblackbytesx.upslop.reddit.Feed
+import com.xblackbytesx.upslop.ui.common.webUrl
+import com.xblackbytesx.upslop.ui.markdown.MarkdownParser
+import com.xblackbytesx.upslop.ui.markdown.MdBlock
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -201,7 +212,13 @@ class AuthAndBackupTest {
 
         // Signing alice out shows bob; signing bob out keeps the client id.
         server.enqueue(MockResponse.Builder().code(204).build())
-        assertEquals(alice, a.signOut())
+        val requests = server.requestCount
+        var forgotten: String? = null
+        a.signOut(alice) {
+            forgotten = it
+            assertEquals("its data goes before Reddit is told", requests, server.requestCount)
+        }
+        assertEquals(alice, forgotten)
         assertEquals(AuthState.SignedIn(config, "bob", bob), a.state.value)
         server.enqueue(MockResponse.Builder().code(204).build())
         a.signOut()
@@ -267,5 +284,51 @@ class AuthAndBackupTest {
         assertEquals(RedditLink.ToFeed(Feed.Multi("/user/bob/m/cozy", "cozy")), RedditLink.parse("https://www.reddit.com/user/bob/m/cozy"))
         assertNull(RedditLink.parse("https://example.com/r/pics"))
         assertNull(RedditLink.parse("javascript:alert(1)"))
+    }
+
+    @Test fun `signing out while the token refreshes does not bring the sign-in back`() = runTest {
+        val a = auth()
+        val url = a.begin(config)
+        server.enqueue(tokens("AT1"))
+        a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "tester" }
+        val id = a.activeId!!
+        val gate = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.encodedPath == "/revoke") return MockResponse.Builder().code(204).build()
+                gate.await(5, TimeUnit.SECONDS)
+                return tokens("AT2", refresh = "RT2")
+            }
+        }
+        val refresh = async(Dispatchers.IO) { runCatching { a.tokens(id).accessToken(forceRefresh = true) } }
+        withContext(Dispatchers.IO) { while (server.requestCount < 2) Thread.sleep(5) }
+        a.signOut()
+        gate.countDown()
+        assertTrue(refresh.await().exceptionOrNull() is SignInRequired)
+        assertTrue(a.state.value is AuthState.Ready)
+        assertTrue(auth().state.value is AuthState.Ready)
+    }
+
+    @Test fun `a sign-in that loses its connection fails with a reason`() = runTest {
+        val a = auth()
+        val url = a.begin(config)
+        server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build())
+        server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build())
+        assertTrue(a.complete("upslop://auth?state=${stateOf(url)}&code=c") { "x" } is Auth.Completion.Failed)
+    }
+
+    @Test fun `only links for the web leave the app`() {
+        assertEquals("https://example.com/a", webUrl("https://example.com/a"))
+        assertEquals("HTTP://example.com", webUrl("HTTP://example.com"))
+        assertEquals("https://www.reddit.com/r/pics", webUrl("/r/pics"))
+        assertEquals("https://example.com/a", webUrl("//example.com/a"))
+        for (bad in listOf("intent://x#Intent;end", "file:///sdcard/x", "tel:123", "content://a/b", "javascript:alert(1)", "nonsense")) {
+            assertNull(bad, webUrl(bad))
+        }
+    }
+
+    @Test fun `a thousand quotes in one line do not nest a thousand deep`() {
+        fun depth(blocks: List<MdBlock>): Int = blocks.maxOfOrNull { if (it is MdBlock.Quote) 1 + depth(it.blocks) else 0 } ?: 0
+        assertTrue(depth(MarkdownParser.parse(">".repeat(1000) + " hi")) in 1..30)
     }
 }

@@ -79,10 +79,4 @@ class Replies(private val api: RedditApi) {
     }
 
     suspend fun delete(name: String) = api.delete(name)
-
-    fun clear() {
-        drafts.clear()
-        _last.value = null
-        _lastEdit.value = null
-    }
 }

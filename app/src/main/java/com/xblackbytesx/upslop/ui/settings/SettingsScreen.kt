@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,11 +68,13 @@ import com.xblackbytesx.upslop.data.Settings
 import com.xblackbytesx.upslop.notify.SystemInboxNotifier
 import com.xblackbytesx.upslop.ui.LicensesKey
 import com.xblackbytesx.upslop.ui.LocalNav
+import com.xblackbytesx.upslop.ui.common.CONFIG_TYPES
 import com.xblackbytesx.upslop.ui.common.Format
 import com.xblackbytesx.upslop.ui.common.Segments
 import com.xblackbytesx.upslop.ui.common.TopBarInsets
 import com.xblackbytesx.upslop.ui.common.addAccount
 import com.xblackbytesx.upslop.ui.common.openInBrowser
+import com.xblackbytesx.upslop.ui.common.readConfig
 import com.xblackbytesx.upslop.ui.theme.Shapes
 import com.xblackbytesx.upslop.ui.theme.ThemeMode
 import com.xblackbytesx.upslop.ui.theme.Up
@@ -130,10 +133,7 @@ fun SettingsScreen(graph: AppGraph) {
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readNBytes(ConfigBackup.MAX_BYTES + 1) } }.getOrNull()
-            }
-            when (val parsed = bytes?.let(ConfigBackup::parse) ?: ConfigBackup.Parsed.Bad("Couldn't read that file.")) {
+            when (val parsed = readConfig(context, uri)) {
                 is ConfigBackup.Parsed.Bad -> {
                     haptics.reject()
                     snackbar.showSnackbar(parsed.reason)
@@ -349,7 +349,7 @@ fun SettingsScreen(graph: AppGraph) {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { exporter.launch("upslop-config.json") }) { Text("Export config") }
-                    TextButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import config") }
+                    TextButton(onClick = { importer.launch(CONFIG_TYPES) }) { Text("Import config") }
                 }
             }
             Section("About") {
@@ -437,7 +437,7 @@ private fun Label(text: String) {
 @Composable
 private fun Toggle(title: String, body: String, value: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(Shapes.chip).clickable { onChange(!value) }.padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().clip(Shapes.chip).toggleable(value, role = Role.Switch, onValueChange = onChange).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -446,7 +446,8 @@ private fun Toggle(title: String, body: String, value: Boolean, onChange: (Boole
         }
         Switch(
             checked = value,
-            onCheckedChange = onChange,
+            // The whole row is the switch: one target, read out once.
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(checkedTrackColor = Up.palette.brand, checkedThumbColor = Up.palette.onBrand),
         )
     }
